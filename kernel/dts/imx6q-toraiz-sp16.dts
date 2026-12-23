@@ -159,7 +159,14 @@
 		regulator-max-microvolt = <5000000>;
 		gpio = <&gpio4 15 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
-		regulator-boot-on;
+		/*
+		 * No regulator-boot-on: the stick has been powered and in use
+		 * under the previous kernel, and a kexec does not reset it. Left
+		 * on, a stick that is stuck stays stuck (error -71 on every
+		 * start until it is pulled out). Off from here until the host
+		 * driver switches it on: a power-on reset for the stick.
+		 */
+		startup-delay-us = <100000>;
 	};
 
 	/* IC5203 Input ADC (SSI2 / AUD5, ERR-02). No control port: straps only. */

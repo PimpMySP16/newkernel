@@ -96,6 +96,22 @@ if command -v python3 >/dev/null 2>&1; then
     if python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$T/st.json" 2>/dev/null; then ok; else bad "status json does not parse"; fi
 fi
 
+# ---- usb_rescue: a stick that cannot be read gets its power cut, only then ----------
+(   # a fake /sys and dmesg; the unbind is seen as the write to the driver's file
+    SYS_ROOT=$T/usbsys; RUN=$T/usbrun; USB_STICK_HOST=2184000.usb; USB_RESCUE_SEC=4; DMESG_CMD="cat $T/usbdmesg"
+    D=$SYS_ROOT/bus/platform/drivers/imx_usb; mkdir -p "$D" "$RUN"
+    now_s() { date +%s; }; klog() { :; }; find_usb_disk() { [ -e "$T/usbdisk" ]; }
+    eval "$(sed -n '/^usb_rescue() {/,/^}/p' "$APPINIT")"
+    echo "usb 1-1: new high-speed USB device" > "$T/usbdmesg"
+    usb_rescue; [ -e "$D/unbind" ] && exit 1                     # nothing wrong: hands off
+    echo "usb usb1-port1: unable to enumerate USB device" >> "$T/usbdmesg"
+    usb_rescue; [ "$(cat "$D/unbind")" = 2184000.usb ] && [ "$(cat "$D/bind")" = 2184000.usb ] || exit 2
+    [ "$(cat "$RUN/usb-rescue")" = 1 ] || exit 3                 # one failure = one cut
+    rm -f "$D/unbind"; : > "$T/usbdisk"
+    usb_rescue; [ -e "$D/unbind" ] && exit 4                     # a disk is there: hands off
+    exit 0
+); check "usb_rescue" 0 $?
+
 # ---- the whole app start in the sandbox ------------------------------------------
 # mk_case NAME CMDLINE: fake /proc, run dir and a session folder on "the volume"
 mk_case() {

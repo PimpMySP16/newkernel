@@ -54,6 +54,9 @@ fi
 SANDBOX=${SP16_SANDBOX_MODE:-0}
 PROC_ROOT=${SP16_PROC_ROOT:-/proc}
 SYS_ROOT=${SP16_SYS_ROOT:-/sys}
+DMESG_CMD=${SP16_DMESG_CMD:-dmesg}
+USB_STICK_HOST=2184000.usb                    # the USB-A stick port
+USB_RESCUE_SEC=${SP16_USB_RESCUE_SEC:-30}
 RUN=${SP16_RUN_DIR:-/run}
 MNT=${SP16_MNT:-/mnt/sp16}
 FB_DEV=${SP16_FB_DEV:-/dev/fb0}
@@ -469,6 +472,28 @@ find_usb_disk() {   # the first USB disk's name (sda, ...)
     done
     return 1
 }
+# A stick that cannot be read ("unable to enumerate", error -71) stays that way
+# until its power is cut, as pulling it out does. Unbinding the host controller
+# switches the port's 5 V off (the hub's own port power does not: chipidea holds
+# the regulator while it is bound). In the background, up to 3 times.
+usb_rescue() {
+    ur_drv=$SYS_ROOT/bus/platform/drivers/imx_usb
+    ur_done=0
+    ur_end=$(( $(now_s) + USB_RESCUE_SEC ))
+    while [ "$(now_s)" -lt "$ur_end" ] && [ "$ur_done" -lt 3 ]; do
+        find_usb_disk > /dev/null && return 0
+        ur_seen=$($DMESG_CMD 2>/dev/null | grep -c 'usb1-port1: unable to enumerate')
+        if [ "${ur_seen:-0}" -gt "$ur_done" ]; then
+            ur_done=$ur_seen
+            klog "SP16_K612_USB_RESCUE: the stick cannot be read, its power is cut for 2 s"
+            echo "$ur_done" > "$RUN/usb-rescue"         # for the session log, which may not be open yet
+            echo "$USB_STICK_HOST" > "$ur_drv/unbind" 2>/dev/null || return 1
+            sleep 2
+            echo "$USB_STICK_HOST" > "$ur_drv/bind" 2>/dev/null || { klog "the USB host did not come back"; return 1; }
+        fi
+        sleep 1
+    done
+}
 mount_storage() {
     if [ "$SANDBOX" = 1 ]; then
         [ -d "$MNT" ] || return 1
@@ -478,10 +503,12 @@ mount_storage() {
         return 0
     fi
     mkdir -p "$MNT"
-    # 15 s: the eMMC is there at once, a stick needs USB enumeration. A USB
+    # 15 s (stick: 25): the eMMC is there at once, a stick needs USB enumeration. A USB
     # disk shows up before its partition table is read: the whole disk is only
     # tried when no partition 1 has appeared 3 s after the disk.
     ms_end=$(( $(now_s) + 15 ))
+    # a stick that had to be power-cycled (usb_rescue) comes later
+    [ "$SRC" = usb ] && ms_end=$(( ms_end + 10 ))
     ms_disk_at=""
     ms_last=""
     while :; do
@@ -687,6 +714,7 @@ case "$SRC" in emmc|usb) ;; *) finish menu "sp16_source='$SRC' is not emmc or us
 sp16_valid_folder "$FOLDER" || finish menu "sp16_folder is not a plain relative path" 1
 
 # ---- 2. storage, then the splash --------------------------------------------
+[ "$SANDBOX" = 1 ] || usb_rescue &
 mount_storage || finish menu "the $SRC volume could not be mounted" 1
 FOLDER=${FOLDER%/}
 if [ -n "$FOLDER" ]; then SESSION=$MNT/$FOLDER; else SESSION=$MNT; fi
@@ -799,6 +827,7 @@ while alive "$APP_PID"; do
     fi
     if [ "$CONFIRMED" = 0 ] && [ $t -ge "$GOOD_SEC" ]; then
         CONFIRMED=1
+        [ -s "$RUN/usb-rescue" ] && log "SP16_K612_USB_RESCUE: the stick's power was cut $(cat "$RUN/usb-rescue") time(s)"
         if sp16_write_atomic "$SESSION/k612.boots" 0; then
             sync
             log "SP16_K612_BOOTS_RESET: k612.boots = 0 after ${GOOD_SEC} s"
