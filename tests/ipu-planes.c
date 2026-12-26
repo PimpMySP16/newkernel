@@ -277,7 +277,10 @@ static void drm_send_event_timestamp_locked(struct drm_device *dev, struct drm_p
 
 /* The display controller: a channel reads a picture, the blender puts one over the other */
 struct irq_domain { int unused; };
-struct ipu_soc { struct ipu_dp_priv *dp_priv; struct device *dev; struct irq_domain *domain; void *cm_reg; };
+struct ipu_soc {
+	struct ipu_dp_priv *dp_priv; struct device *dev; struct irq_domain *domain; void *cm_reg;
+	struct irq_chip_generic *irq_chip[15];
+};
 struct ipu_dc; struct ipu_di; struct ipu_dp;
 struct dmfc_channel { bool on; };
 struct ipuv3_channel;
@@ -464,9 +467,14 @@ static int irq_sw_resend(struct irq_desc *desc) { desc->resend = true; return 0;
 #define irq_get_domain_generic_chip(d, irq) ((void)(d), &chips[(irq) / 32])
 #define irq_set_chained_handler_and_data(...) ((void)0)
 static unsigned int irqs;
+static int source;		/* the only interrupt that is switched on */
 #define generic_handle_domain_irq(d, irq) do { \
 	unsigned int before = irqs; \
-	CHECK((irq) == END_OF_FRAME); \
+	CHECK((irq) == source); \
+	if (source != END_OF_FRAME) { \
+		irqs++; \
+		break; \
+	} \
 	handle_level_irq(&end_of_frame); \
 	if (irqs == before) \
 		FAIL("an interrupt that nobody waits for"); \
@@ -479,6 +487,9 @@ static void hand_over(u32 mode);
 static u32 ipu_cm_read(struct ipu_soc *ipu, unsigned int reg)
 {
 	accesses += reg == IPU_SRM_PRI2;
+	/* A register is slow, and each interrupt pays for it */
+	CHECK(reg == IPU_INT_STAT(source / 32) || reg < IPU_INT_STAT(0) || reg > IPU_INT_STAT(14));
+	CHECK(reg < IPU_INT_CTRL(0) || reg > IPU_INT_CTRL(14));
 	/* The blender's bit is the first; the others are of blocks that nobody asks for here */
 	return reg == IPU_SRM_STAT ? 0x3f6 | (time_now < copies) : cm_registers[reg / 4];
 }
@@ -550,9 +561,9 @@ static void hand_over(u32 mode)
 static bool elsewhere;		/* another processor takes the interrupt, whatever this one has locked */
 static bool held_off;		/* by the other processor */
 static void (*switched_on)(void);	/* on another processor, before DRM knows that it is on */
+static const int groups[] = { 0, 1, 2, 3, 10, 11, 12, 13, 14 };	/* see ipu_irq_handler() */
 static void interrupts(void)
 {
-	static const int group = 0;
 	static bool busy;
 
 	if (busy || held_off || (locks && !elsewhere))
@@ -560,7 +571,7 @@ static void interrupts(void)
 	busy = true;
 	while (cm_registers[IPU_INT_STAT(0) / 4] & cm_registers[IPU_INT_CTRL(0) / 4] || end_of_frame.resend) {
 		if (cm_registers[IPU_INT_STAT(0) / 4] & cm_registers[IPU_INT_CTRL(0) / 4]) {
-			ipu_irq_handle(&ipu, &group, 1);
+			ipu_irq_handle(&ipu, groups, ARRAY_SIZE(groups));
 		} else {
 			end_of_frame.resend = false;
 			handle_level_irq(&end_of_frame);
@@ -1859,7 +1870,9 @@ static void start(void)
 		struct ipu_crtc *ipu_crtc = &crtc;
 #include "request.h"
 	}
-	chips[0].chip_types[0].mask_cache = &chips[0].mask_cache;
+	for (unsigned int i = 0; i < ARRAY_SIZE(chips); i++)
+		chips[i].chip_types[0].mask_cache = &chips[i].mask_cache;
+	source = END_OF_FRAME;
 	end_of_frame.irq_data = (struct irq_data){ .mask = BIT(END_OF_FRAME), .disabled = true, .masked = true,
 						   .chip = &chips[0].chip_types[0].chip, .generic = &chips[0] };
 	for (int i = 0; i < 2; i++) {
@@ -1882,6 +1895,30 @@ static void start(void)
 	crtc.ended.counter = 0x7ffffffa;	/* it may wrap at any time */
 	crtc.base.state = &crtc_states[0];
 	drm_crtc_vblank_reset(&crtc.base);
+}
+
+/* Each interrupt that the driver can pass on, while events of all others come too */
+static void sources(void)
+{
+	for (unsigned int i = 0; i < ARRAY_SIZE(groups); i++) {
+		struct irq_chip_generic *gc = &chips[groups[i]];
+
+		for (int bit = 0; bit < 32; bit++) {
+			struct irq_data data = { .mask = BIT(bit), .chip = &gc->chip_types[0].chip, .generic = gc };
+			unsigned int before = irqs;
+
+			source = groups[i] * 32 + bit;
+			if (source == END_OF_FRAME)	/* all other cases */
+				continue;
+			data.chip->irq_enable(&data);
+			memset(&cm_registers[IPU_INT_STAT(0) / 4], 0xff, 15 * 4);
+			ipu_irq_handle(&ipu, groups, ARRAY_SIZE(groups));
+			CHECK(irqs == before + 1);
+			data.chip->irq_mask(&data);
+			ipu_irq_handle(&ipu, groups, ARRAY_SIZE(groups));
+			CHECK(irqs == before + 1);
+		}
+	}
 }
 
 static void flips(void)
@@ -2817,7 +2854,7 @@ static void anything(void)
 int main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } cases[] = {
-		{ "flips", flips }, { "ask", asks }, { "restart", restarts }, { "rest", rests }, { "mode", modes },
+		{ "sources", sources }, { "flips", flips }, { "ask", asks }, { "restart", restarts }, { "rest", rests }, { "mode", modes },
 		{ "late", late_threads }, { "race", races }, { "twice", twice }, { "close", close_calls }, { "told", untold },
 		{ "alpha", alphas },		{ "blend", blends }, { "move", moves }, { "soon", soon }, { "looks", looks }, { "cursor", cursor }, { "pan", pans },
 		{ "size", resizes }, { "edge", edges }, { "blind", blinds }, { "colour", colours }, { "formats", every_format },

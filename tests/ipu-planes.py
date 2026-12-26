@@ -107,7 +107,7 @@ CHIP = (
     "void irq_enable(",
     "void handle_level_irq(",
 )
-CASES = ("flips", "ask", "restart", "rest", "mode", "late", "race", "twice", "close", "told", "alpha", "blend", "move", "soon", "looks", "cursor", "pan", "size", "edge",
+CASES = ("sources", "flips", "ask", "restart", "rest", "mode", "late", "race", "twice", "close", "told", "alpha", "blend", "move", "soon", "looks", "cursor", "pan", "size", "edge",
          "blind", "colour", "formats", "matrix", "tint", "curve", "key", "random")
 
 
