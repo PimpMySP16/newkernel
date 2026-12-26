@@ -61,7 +61,7 @@ ask for more data until it is closed, so end the work once more after that.
  
  	ret = snd_rawmidi_receive(drvdata->midi_input, buf, count);
 -	return ret < 0 ? 0 : ret;
-+	return ret < 0 ? count : ret;
++	return ret < 0 ? count : (size_t)ret;
  }
  
  static const struct serdev_device_ops snd_serial_generic_serdev_device_ops = {
