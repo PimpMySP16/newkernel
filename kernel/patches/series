@@ -166,3 +166,4 @@
 0174-usb-gadget-s1r72v27-refill-the-fifo-before-giving-a.patch
 0180-usb-gadget-s1r72v27-leave-an-endpoint-alone-that-was-switched-off.patch
 0185-usb-gadget-s1r72v27-check-bus-events-during-continuous-traffic.patch
+0188-gpu-ipu-v3-retry-a-missed-overlay-on-a-live-display.patch
