@@ -99,6 +99,7 @@ static int locks;	/* interrupts are off while one is held */
 static int missed;	/* so many times, the driver has to wait for the channel once more */
 static bool turned;	/* a channel, since interrupts are off */
 static int unlucky;	/* so many frames can show it without the rest */
+static bool parted;	/* an overlay turned to its alpha just before it got its picture. Nobody waits for a small one. */
 static bool withheld;	/* a commit keeps the registers from the panel until it has written all */
 static void interrupts(void);
 static void interrupted(void);
@@ -310,15 +311,25 @@ static bool fills;		/* that has happened, but no frame has shown it */
 static bool dp_repeats;		/* every frame after that takes them over too: NXP's manual leaves that open */
 /* Nobody knows if it keeps what it was asked for while the screen was off (0) or not (1), or listens from the first frame on (2) */
 static int dp_forgets;
+static bool dp_now;		/* it takes over at once while the screen is off, if asked to. Linux relies on that for an overlay that goes */
 static bool dp_deaf;		/* that frame has not started */
-static bool dp_lost;		/* the last request came to nothing */
+static bool dp_lost;		/* the last request came to nothing, although something has changed */
 /*
- * So the panel has what the blender did before the screen was off (2). In the first frame after that (1) pictures and
- * places can be a frame apart, as the driver has waited in vain for the end of an overlay that nobody reads.
+ * If it listens to neither, the panel has what the blender did before the screen was off, an overlay that is gone too,
+ * until the next commit (2). In the first frame after that (1) pictures and places can be a frame apart, as the driver
+ * has waited in vain for the end of an overlay that nobody reads. The driver doesn't try to do better there.
  */
 static int dp_stale;
-static bool dp_left;		/* the screen went off before the blender took the last request */
 static ktime_t copies;		/* and is at it until then */
+static u32 dp_coming[0x200];	/* what it takes over at once. If another request comes too early, half of it is missing. */
+static bool dp_halfway;
+static void now_ends(void)
+{
+	if (dp_halfway && time_now >= copies) {
+		memcpy(dp_taken, dp_coming, sizeof(dp_taken));
+		dp_halfway = dp_lost = false;
+	}
+}
 /* What comes next, or 0: */
 static ktime_t starts;		/* the next frame, while the panel is between two */
 static ktime_t overlay_starts;	/* the overlay in this frame, one line early */
@@ -368,8 +379,7 @@ static void ipu_module_enable(struct ipu_soc *ipu, u32 bit)
 	screen = true;
 	dp_deaf = dp_forgets == 2;
 	if (dp_forgets && dp_asked) {
-		dp_lost = true;
-		dp_stale = 2;
+		dp_lost = memcmp(dp_taken, dp_registers, sizeof(dp_taken));
 		dp_asked = dp_waiting = false;
 	}
 }
@@ -389,11 +399,7 @@ static void ipu_dc_enable(struct ipu_soc *i) { controller = true; }
 static void ipu_dc_disable(struct ipu_soc *i) { controller = false; }
 #define ipu_dc_enable_channel(dc) CHECK(controller)
 #define ipu_dc_disable_channel(dc) CHECK(controller)
-static void ipu_di_disable(struct ipu_di *di)
-{
-	screen = false;
-	dp_left = dp_waiting || (dp_left && dp_stale == 2);
-}
+static void ipu_di_disable(struct ipu_di *di) { screen = false; }
 
 /* The report of a late memory has its own test, ipu-screen-data.py */
 struct delayed_work { int unused; };
@@ -519,19 +525,24 @@ static void hand_over(u32 mode)
 		FAIL("a change that waits for the next frame is held back");
 	if (!mode && time_now < copies)
 		FAIL("registers are held back while the frame takes them over");
+	now_ends();
+	dp_halfway = false;
 	dp_asked = dp_waiting = mode == DP_S_SRM_MODE_NEXT_FRAME && !dp_deaf;
-	if (mode)
-		dp_lost = mode == DP_S_SRM_MODE_NEXT_FRAME && dp_deaf;
-	if (dp_lost)
-		dp_stale = 2;
 	withheld = !mode && in_commit;
 	commit_asked = dp_asked && in_commit;
 	if (mode)
 		dp_open = false;
 	if (mode == DP_S_SRM_MODE_NOW) {
 		CHECK(!screen);
-		memcpy(dp_taken, dp_registers, sizeof(dp_taken));
+		if (dp_now) {
+			memcpy(dp_coming, dp_registers, sizeof(dp_coming));
+			dp_taken[0] = dp_registers[0];	/* which planes are on; the rest takes a while */
+			copies = time_now + 5 * LINE;
+			dp_halfway = true;
+		}
 	}
+	if (mode)
+		dp_lost = !dp_asked && memcmp(dp_taken, dp_registers, sizeof(dp_taken));
 	check_within_commit();
 }
 
@@ -625,6 +636,8 @@ static void ipu_idmac_select_buffer(struct ipuv3_channel *ch, int n)
 	ch->ready[n] = true;
 	if (ch->num == 27 || ch->num == 31)
 		given_late |= blind || (!overlay_reads && !fills);
+	if (ch->num == 27)
+		parted = turned;
 	step();
 }
 static void ipu_idmac_clear_buffer(struct ipuv3_channel *ch, u32 n)
@@ -758,6 +771,7 @@ static ktime_t turned_on;	/* the screen */
 static ktime_t irq_delay, thread_delay;	/* ns */
 static ktime_t late;		/* that the counter's time may be */
 static bool held_up;		/* and some microseconds more: interrupts were off */
+static bool held_now;		/* for the last interrupt. Its time counts until the next one. */
 static unsigned int rest;	/* frames since the last interrupt */
 static bool lags;		/* and then stays one behind, until the next interrupt */
 static bool behind;		/* asked right after a frame that the counter had not seen */
@@ -788,7 +802,7 @@ static void drm_send_event_timestamp_locked(struct drm_device *d, struct drm_pen
 	if (e == &flip.base) {
 		CHECK(!flip_done);
 		flip_done = true;
-		for (int i = 0; i < 4 && screen && !turn_at_start; i++) {
+		for (int i = 0; i < 4 && screen && !turn_at_start && !dp_stale; i++) {
 			struct ipuv3_channel *ch = &channels[i];
 
 			if (ch->enabled && ch->ready[!ch->current] && ch->buffer[0] != ch->buffer[1])
@@ -1166,7 +1180,7 @@ static void look(int i)
 
 			if (!whole)
 				now = "the alpha is one of another picture";
-			if (!now || (whole && (blind || (i && quick(state)))))
+			if (!now || (whole && blind) || (i && (whole || parted) && quick(state)))
 				break;
 			fault = fault ?: now;
 		}
@@ -1207,13 +1221,11 @@ static void frame_starts(void)
 {
 	int y, left;
 
-	if (dp_lost && dp_forgets == 1)
+	now_ends();
+	if (dp_lost && (dp_forgets < 2 || dp_now))
 		FAIL("the blender doesn't know in the first frame what to do");
-	if (dp_stale == 2 && dp_taken[DP_COM_CONF / 4] & DP_COM_CONF_FG_EN && !dp_left)
-		FAIL("the blender still has an overlay from before the screen was off");
+	dp_stale = dp_lost ? 2 : dp_stale ? dp_stale - 1 : 0;
 	dp_deaf = false;
-	if (dp_stale == 1 || (dp_stale && dp_asked))
-		dp_stale--;
 	if (dp_asked) {
 		memcpy(dp_taken, dp_registers, sizeof(dp_taken));
 		copies = time_now + 5 * LINE;
@@ -1364,7 +1376,8 @@ static void first_half(void)
 		      !irqd_irq_masked(&end_of_frame.irq_data) && !held_off;
 	unsigned int before = irqs;
 
-	held_up = postponed;
+	held_now = postponed;
+	held_up |= postponed;
 	postponed = false;
 	interrupts();
 	if (irqs - before != wanted)
@@ -1386,6 +1399,7 @@ static void second_half(void)
 	lags = false;
 	if (vblank.count.counter != count) {	/* or the counter knew of this frame, and keeps its time */
 		late = irq_delay;
+		held_up = held_now;
 		rest = 0;
 	} else {
 		late = max(late, irq_delay);
@@ -1784,8 +1798,9 @@ static bool commit(bool active, u32 primary, u32 overlay)
 		most = PERIOD - (drm_rect_height(&state.planes[1].new_state->dst) -
 				 fifo / drm_rect_width(&state.planes[1].new_state->dst)) * LINE;
 	/* It may look once a millisecond, if no short overlay gets another picture. A blind driver sleeps before it looks. */
-	if (waited > (all ? 0 : before + 1000000 + (blind || unseen ? 50400000 + PERIOD : 0) +
-			     ((blind || unseen) && !goes_blind ? 0 : (missed + 1) * (most + 5 * LINE + (turns && (drm_rect_height(&state.planes[1].new_state->dst) - 1024 / drm_rect_width(&state.planes[1].new_state->dst)) * LINE < 4000000 ? 400000 : 1100000)))))
+	/* A new mode only until the blender has taken everything over at once */
+	if (waited > (all ? 5 * LINE + 200000 : before + 1000000 + (blind || unseen ? 50400000 + PERIOD : 0) +
+			     (blind && !goes_blind ? 0 : (missed + 1) * (most + 5 * LINE + (turns && (drm_rect_height(&state.planes[1].new_state->dst) - 1024 / drm_rect_width(&state.planes[1].new_state->dst)) * LINE < 4000000 ? 400000 : 1100000)))))
 		FAIL("a commit waits for %lld us", (long long)waited / 1000);
 	mode_change = connector_change = false;
 	CHECK(!new->event && !crtc.event);
@@ -1822,7 +1837,7 @@ static void start(void)
 	drift = irq_delay = thread_delay = late = 0;
 	frames = 0;
 	new_mode = true;
-	starved = run_thread = lags = postponed = held_up = false;
+	starved = run_thread = lags = postponed = held_up = held_now = parted = false;
 	blank = rnd(2) ? 45 : 20;
 	rest = 0;
 	commits = next_address = from_x = from_y = 0;
@@ -1831,9 +1846,8 @@ static void start(void)
 	over_w = 320;
 	over_h = 240;
 	same_moves = other_alpha = blind = commit_asked = false;
-	controller = screen = waiting = mode_change = connector_change = under = dp_open = dp_asked = dp_waiting = dp_deaf = dp_lost = overlay_reads = false;
+	controller = screen = waiting = mode_change = connector_change = under = dp_open = dp_asked = dp_waiting = dp_deaf = dp_lost = dp_halfway = overlay_reads = false;
 	dp_stale = 0;
-	dp_left = false;
 	encoding[0] = encoding[1] = DRM_COLOR_YCBCR_BT601;
 	ipu.dev = &dev;
 	CHECK(!ipu_dp_init(&ipu, &dev, 0));
@@ -2821,6 +2835,7 @@ int main(int argc, char **argv)
 			fills_early = seed_now & 64;
 			dp_repeats = seed_now & 8;
 			dp_forgets = (seed_now >> 7) % 3;
+			dp_now = (seed_now >> 7) % 6 < 3;
 			fifo = seed_now & 32 ? 512 : 1024;
 			start();
 			anything();
@@ -2832,19 +2847,20 @@ int main(int argc, char **argv)
 	for (unsigned int i = 0; i < ARRAY_SIZE(cases); i++) {
 		if (strcmp(test_case, cases[i].name))
 			continue;
-		for (seed_now = last = 0; seed_now < 8; seed_now++) {
+		for (seed_now = last = 0; seed_now < 48; seed_now++) {
 			lottery = seed_now + 1;
 			turn_at_start = seed_now & 1;
 			fills_early = seed_now & 4;
 			dp_repeats = seed_now & 2;
-			dp_forgets = seed_now * 2 % 3;
+			dp_forgets = seed_now / 8 % 3;
+			dp_now = seed_now < 24;
 			fifo = seed_now % 3 ? 512 : 1024;
 			start();
 			cases[i].run();
 			frame();
 			last = commits;
 		}
-		printf("%s: ok, eight times %u commits\n", test_case, last);
+		printf("%s: ok, 48 times %u commits\n", test_case, last);
 		return 0;
 	}
 	FAIL("no such case");
