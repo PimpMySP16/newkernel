@@ -12,13 +12,14 @@ An overlay above or below the screen is refused already. Refuse these too.
 diff --git a/drivers/gpu/drm/imx/ipuv3/ipuv3-plane.c b/drivers/gpu/drm/imx/ipuv3/ipuv3-plane.c
 --- a/drivers/gpu/drm/imx/ipuv3/ipuv3-plane.c
 +++ b/drivers/gpu/drm/imx/ipuv3/ipuv3-plane.c
-@@ -464,7 +464,8 @@ static int ipu_plane_atomic_check(struct drm_plane *plane,
+@@ -464,7 +464,9 @@ static int ipu_plane_atomic_check(struct drm_plane *plane,
  		return -EINVAL;
  	}
  
 -	if (drm_rect_height(&new_state->dst) < 2)
 +	/* An overlay beside the screen has a width of 0 here. */
-+	if (!new_state->visible || drm_rect_height(&new_state->dst) < 2)
++	if (drm_rect_width(&new_state->dst) <= 0 ||
++	    drm_rect_height(&new_state->dst) < 2)
  		return -EINVAL;
  
  	/*
