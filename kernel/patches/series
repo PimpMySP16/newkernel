@@ -155,3 +155,6 @@
 0169-serdev-serve-the-port-with-a-real-time-thread.patch
 0172-alsa-usb-send-midi-without-a-worker.patch
 0173-usb-gadget-s1r72v27-fix-races-when-other-cpus-send-or.patch
+0174-usb-gadget-s1r72v27-refill-the-fifo-before-giving-a.patch
+0180-usb-gadget-s1r72v27-leave-an-endpoint-alone-that-was-switched-off.patch
+0185-usb-gadget-s1r72v27-check-bus-events-during-continuous-traffic.patch

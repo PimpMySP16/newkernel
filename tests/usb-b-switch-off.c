@@ -57,6 +57,7 @@ struct gpio_desc;
 #define container_of(p, type, member) ((type *)((char *)(p) - offsetof(type, member)))
 #define list_entry container_of
 #define list_empty(l) ((l)->next == (l))
+#define list_is_first(l, head) ((head)->next == (l))
 #define list_for_each_entry(p, head, member) \
 	for (p = list_entry((head)->next, __typeof__(*p), member); &p->member != (head); \
 	     p = list_entry(p->member.next, __typeof__(*p), member))
@@ -167,13 +168,14 @@ struct usb_gadget {
 #include "s1r72v27_udc.c"
 
 enum who { PROGRAM, IRQ, TIMER, COMPUTER, SWITCH, SIDES };
-enum { CRASHED, FREED, NO_REQUEST, TWO, WRONG, STUCK, LEFT, FAULTS };
+enum { CRASHED, FREED, NO_REQUEST, TWO, WRONG, STUCK, LATE, LEFT, FAULTS };
 static const char *const faults[] = {
 	"crashed", "used a request that was freed", "took something else for a request",
 	"selected two FIFOs at once", "sent or delivered wrong bytes",
-	"stood still", "left something behind",
+	"stood still", "gave a request back while the next one was not in the chip yet",
+	"left something behind",
 };
-static long count[FAULTS], requests, bytes, offs;
+static long count[FAULTS], requests, bytes, offs, cancels;
 static uint32_t seed = 1;
 
 static uint32_t rnd(void)
@@ -244,6 +246,9 @@ static u8 reg[0x140];
 static struct { u8 data[1024]; int count; } fifo[S1R72_MAX_ENDPOINT];
 #define CONTROL(n) reg[rcD_S1R72_EPxControl((n) - 1)]
 #define CONFIG(n) reg[rcD_S1R72_EPxConfig((n) - 1)]
+/* The endpoint whose packet is on its way to the computer, and a ForceNAK that waits for its end */
+static int on_its_way;
+static bool nak_waits;
 #define SENDS (rcD_S1R72_EPaIntStat - 1)
 #define ENABLES (rcD_S1R72_EPaIntEnb - 1)
 
@@ -319,8 +324,15 @@ static u16 readw_relaxed(const void *p)
 	return reg[at] | reg[at + 1] << 8;
 }
 
+/* What is under way when the port goes off may be lost. */
+static bool on, off, plugged, over, wait_for_all, quiet;
 static void write_reg(int at, u8 value)
 {
+	/* The chip's manual: during a packet this bit is not set until the packet's end. */
+	if (on_its_way && at == rcD_S1R72_EPxControl(on_its_way - 1) && value & ~reg[at] & S1R72_ForceNAK) {
+		nak_waits = true;
+		value &= ~S1R72_ForceNAK;
+	}
 	switch (at) {
 	case rcMainIntStat: case rcDeviceIntStat: case rcD_S1R72_SIE_IntStat: case rcD_S1R72_BulkIntStat:
 	case rcD_S1R72_EP0IntStat: case rcD_S1R72_EPaIntStat ... rcD_S1R72_EPeIntStat:
@@ -328,8 +340,11 @@ static void write_reg(int at, u8 value)
 		return;
 	case rcAREAnFIFO_clr:
 		for (int n = 0; n < S1R72_MAX_ENDPOINT; n++)
-			if (value >> n & 1)
+			if (value >> n & 1) {
+				if (n == on_its_way && fifo[n].count && !off)
+					fault(WRONG);
 				fifo[n].count = 0;
+			}
 		return;
 	case rcClrAREAnJoin_0:
 		for (int n = 0; n < S1R72_MAX_ENDPOINT; n++)
@@ -392,6 +407,18 @@ static int usb_ep_queue(struct usb_ep *ep, struct usb_request *req)
 	other_side(2);
 	return on ? ep->ops->queue(ep, req, 0) : -ESHUTDOWN;
 }
+static S1R72XXX_USBC_DEV *dev;
+/* The first request of this endpoint is one to send, and the chip has nothing of it. */
+static bool waits(struct usb_ep *ep)
+{
+	struct list_head *queue = &container_of(ep, S1R72XXX_USBC_EP, ep)->queue;
+	struct usb_request *req = &list_entry(queue->next, S1R72XXX_USBC_REQ, queue)->req;
+
+	return ep->desc && ep->desc->bEndpointAddress & USB_DIR_IN && !list_empty(queue)
+	    && req->length && !req->actual;
+}
+/* No packet and no interrupt of one is left that could make the driver go on. */
+static bool stands(int n) { return !fifo[n].count && !(reg[SENDS + n] & S1R72_IN_TranACK); }
 static void usb_gadget_giveback_request(struct usb_ep *ep, struct usb_request *req)
 {
 	struct block *b = known(req);
@@ -399,6 +426,15 @@ static void usb_gadget_giveback_request(struct usb_ep *ep, struct usb_request *r
 	other_side(2);
 	if (b->freed)
 		fault(FREED);
+	/* Whoever has the lock may be putting it there. */
+	if (!off && !dev->lock.held && req->status != -ESHUTDOWN) {
+		S1R72XXX_USBC_EP *epx = container_of(ep, S1R72XXX_USBC_EP, ep);
+
+		if (waits(ep) && stands(epx->ep_subname))
+			fault(LATE);
+		if (list_empty(&epx->queue) && epx->ep_subname && CONTROL(epx->ep_subname) & S1R72_ForceNAK)
+			fault(LEFT);
+	}
 	requests++;
 	b->completes = now;
 	other_side(2);
@@ -409,24 +445,34 @@ static void usb_gadget_giveback_request(struct usb_ep *ep, struct usb_request *r
 }
 
 /*
- * The gadget: MIDI to the computer (as in f_midi.c), MIDI from it, and a stream of
- * audio packets to it (as in u_audio.c)
+ * The gadget: MIDI to the computer (as in f_midi.c), MIDI from it, and two streams to it
+ * whose requests are also cancelled: audio packets (as in u_audio.c), and bulk data of no
+ * to three packets
  */
-enum { TO = 1, FROM = 2, AUDIO = 3, REQUESTS = 3 };
-static S1R72XXX_USBC_DEV *dev;
+enum { TO = 1, FROM = 2, AUDIO = 3, FILES = 4, REQUESTS = 3 };
 #define EP(n) (&dev->usbc_ep[n].ep)
 static struct usb_endpoint_descriptor desc[] = {
 	[TO] = { 7, USB_DT_ENDPOINT, USB_DIR_IN | TO, USB_ENDPOINT_XFER_BULK, 512 },
 	[FROM] = { 7, USB_DT_ENDPOINT, USB_DIR_OUT | FROM, USB_ENDPOINT_XFER_BULK, 512 },
 	[AUDIO] = { 9, USB_DT_ENDPOINT, USB_DIR_IN | AUDIO, USB_ENDPOINT_XFER_ISOC, 1024 },
+	[FILES] = { 7, USB_DT_ENDPOINT, USB_DIR_IN | FILES, USB_ENDPOINT_XFER_BULK, 512 },
 };
-/* What is under way when the port goes off may be lost. */
-static bool on, off, plugged, over, wait_for_all;
 static spinlock_t transmit_lock;
-static struct usb_request *to[REQUESTS], *audio[REQUESTS];
+static struct usb_request *to[REQUESTS];
 static int next, written, sent, arrived, posted, delivered;
-static uint32_t stream, stream_at, stream_left;
-static bool audio_on;
+static struct stream {
+	struct usb_request *req[REQUESTS];
+	struct usb_request *cancelling;
+	spinlock_t lock, order;
+	/*
+	 * A packet of no bytes is a request of no bytes, or it ends one whose last packet was
+	 * full (closing). A round has only one of the two, so the computer can tell.
+	 */
+	bool on, empty_ones, closing;
+	int either;	/* empty packets that may be of a cancelled request or of a later one */
+	uint32_t ids, id, at, expected;
+	struct { uint32_t length; bool zero, cancelled; } sent[1024];
+} stream[FILES + 1];
 static u8 pattern(uint32_t i) { return (i * 2654435761u) >> 23; }
 
 static struct usb_request *request(struct usb_ep *ep, void (*complete)(struct usb_ep *, struct usb_request *))
@@ -479,30 +525,56 @@ static void from_complete(struct usb_ep *ep, struct usb_request *req)
 		ep->ops->free_request(ep, req);
 }
 
-static void next_packet(struct usb_request *req)
+/* A request starts with its number and its length, unless it is empty. */
+static void next_request(struct usb_ep *ep, struct usb_request *req)
 {
-	req->length = 8 + rnd() % 1017;
-	memcpy(req->buf, &stream, 4);
-	memcpy(req->buf + 4, &req->length, 4);
+	int n = container_of(ep, S1R72XXX_USBC_EP, ep)->ep_subname;
+	struct stream *s = &stream[n];
+	uint32_t id;
+
+	spin_lock(&s->order);
+	id = s->ids++;
+	req->context = (void *)(uintptr_t)id;
+	switch (n == AUDIO ? 0 : 1 + rnd() % 4) {
+	case 0: req->length = 8 + rnd() % 1017; break;
+	case 1: req->length = 8 + rnd() % 505; break;
+	case 2: req->length = 8 + rnd() % 1529; break;
+	case 3: req->length = 512 * (1 + rnd() % 3); break;
+	case 4: req->length = s->empty_ones ? 0 : 512; break;
+	}
+	req->zero = n == FILES && !s->empty_ones && rnd() & 1;
+	s->sent[id % 1024].length = req->length;
+	s->sent[id % 1024].zero = req->zero && req->length && req->length % 512 == 0;
+	s->sent[id % 1024].cancelled = false;
 	for (unsigned int i = 8; i < req->length; i++)
-		((u8 *)req->buf)[i] = pattern(stream + i);
-	stream++;
+		((u8 *)req->buf)[i] = pattern(id + i);
+	if (req->length) {
+		memcpy(req->buf, &id, 4);
+		memcpy(req->buf + 4, &req->length, 4);
+	}
+	usb_ep_queue(ep, req);
+	spin_unlock(&s->order);
 }
-static void audio_complete(struct usb_ep *ep, struct usb_request *req)
+static void stream_complete(struct usb_ep *ep, struct usb_request *req)
 {
-	if (!audio_on) {
+	struct stream *s = &stream[container_of(ep, S1R72XXX_USBC_EP, ep)->ep_subname];
+
+	if (!s->on) {
 		ep->ops->free_request(ep, req);
 		return;
 	}
 	if (req->status == -ESHUTDOWN)
 		return;
-	next_packet(req);
-	usb_ep_queue(ep, req);
+	if (req->status) {
+		s->sent[(uintptr_t)req->context % 1024].cancelled = true;
+		cancels++;
+	}
+	next_request(ep, req);
 }
 
 static void turn_on(void)
 {
-	for (int n = TO; n <= AUDIO; n++) {
+	for (int n = TO; n <= FILES; n++) {
 		EP(n)->desc = &desc[n];
 		if (usb_ep_enable(EP(n)))
 			fault(LEFT);
@@ -514,10 +586,11 @@ static void turn_on(void)
 		from->length = 512 << rnd() % 2;
 		usb_ep_queue(EP(FROM), from);
 	}
-	audio_on = true;
-	for (int i = 0; i < REQUESTS; i++) {
-		next_packet(audio[i] = request(EP(AUDIO), audio_complete));
-		usb_ep_queue(EP(AUDIO), audio[i]);
+	for (int n = AUDIO; n <= FILES; n++) {
+		stream[n].on = true;
+		stream[n].empty_ones = rnd() & 1;
+		for (int i = rnd() % REQUESTS; i < REQUESTS; i++)
+			next_request(EP(n), stream[n].req[i] = request(EP(n), stream_complete));
 	}
 }
 
@@ -532,28 +605,50 @@ static void turn_off(struct usb_gadget *gadget)
 		to[i] = NULL;
 	}
 	spin_unlock(&transmit_lock);
-	for (int i = 0; i < REQUESTS; i++) {
-		if (audio[i] && EP(AUDIO)->ops->dequeue(EP(AUDIO), audio[i]))
-			EP(AUDIO)->ops->free_request(EP(AUDIO), audio[i]);
-		audio[i] = NULL;
+	for (int n = AUDIO; n <= FILES; n++) {
+		struct stream *s = &stream[n];
+
+		spin_lock(&s->lock);
+		for (int i = 0; i < REQUESTS; i++) {
+			if (s->req[i] && EP(n)->ops->dequeue(EP(n), s->req[i]))
+				EP(n)->ops->free_request(EP(n), s->req[i]);
+			s->req[i] = NULL;
+		}
+		s->on = false;
+		spin_unlock(&s->lock);
+		usb_ep_disable(EP(n));
 	}
-	audio_on = false;
-	usb_ep_disable(EP(AUDIO));
+}
+/* Takes one request back. Its completion queues it again as a new one, the last in line. */
+static void cancel(int n, int i)
+{
+	struct stream *s = &stream[n];
+
+	spin_lock(&s->lock);
+	s->cancelling = s->on ? s->req[i] : NULL;
+	if (s->cancelling)
+		EP(n)->ops->dequeue(EP(n), s->cancelling);
+	s->cancelling = NULL;
+	spin_unlock(&s->lock);
 }
 static struct usb_gadget_driver gadget_driver = { .disconnect = turn_off };
 
 /* The sides */
-static int total;
+static int total, pace;	/* pace: how slowly the computer asks */
 
 static void program(void)
 {
 	while (!on)
 		yield();
-	while (written < total && !over) {
+	while (!over) {
 		for (int i = rnd() % 8 ? 0 : rnd() % 500; i && !over; i--)
 			yield();
-		written += min(total - written, 1 + (int)(rnd() % 300));
-		transmit();
+		if (written < total) {
+			written += min(total - written, 1 + (int)(rnd() % 300));
+			transmit();
+		}
+		if (rnd() % 8 == 0 && !quiet)
+			cancel(rnd() & 1 ? AUDIO : FILES, rnd() % REQUESTS);
 		yield();
 	}
 }
@@ -581,46 +676,92 @@ static void timers(void)
 	}
 }
 
+static bool is_cancelled(struct stream *s, uint32_t id)
+{
+	return s->sent[id % 1024].cancelled
+	    || (s->cancelling && (uint32_t)(uintptr_t)s->cancelling->context == id);
+}
+
+/* The computer looks at a packet of a stream. */
+static void look_at(int n, const u8 *p, int size)
+{
+	struct stream *s = &stream[n];
+	uint32_t id = s->expected, length = 0;
+	bool starts = s->empty_ones;
+
+	if (off)
+		return;
+	if (size >= 8) {
+		memcpy(&id, p, 4);
+		memcpy(&length, p + 4, 4);
+	} else if (!size && starts) {
+		while (id != s->ids && s->sent[id % 1024].length)
+			id++;
+	}
+	if (size)
+		starts = size >= 8 && id - s->expected < s->ids - s->expected && length == s->sent[id % 1024].length;
+	/* Only a cancelled request may end early. */
+	if ((s->at || s->closing) && starts && is_cancelled(s, s->id))
+		s->at = s->closing = 0;
+	if (s->closing) {
+		if (size)
+			fault(WRONG);
+		s->closing = false;
+		return;
+	}
+	if (!s->at) {
+		if (!starts || id == s->ids)
+			fault(WRONG);
+		for (; s->expected != id; s->expected++)
+			if (!is_cancelled(s, s->expected) && (s->sent[s->expected % 1024].length || !s->either--))
+				fault(WRONG);
+		s->either = size ? 0 : s->either + is_cancelled(s, id);
+		s->id = s->expected++;
+	}
+	length = s->sent[s->id % 1024].length;
+	for (int i = s->at ? 0 : 8; i < size; i++)
+		if (p[i] != pattern(s->id + s->at + i))
+			fault(WRONG);
+	s->at += size;
+	if (s->at > length || (s->at < length && size < desc[n].wMaxPacketSize))
+		fault(WRONG);
+	if (s->at == length) {
+		s->at = 0;
+		s->closing = s->sent[s->id % 1024].zero;
+	}
+}
+
 /* The computer asks an endpoint for a packet. */
 static void read_packet(int n)
 {
-	static u8 head[8];
-	static uint32_t id;
 	int max = desc[n].wMaxPacketSize, size = fifo[n].count;
+	bool is_short = size < max;
+	u8 packet[1024];
 
 	if (!CONFIG(n) || CONTROL(n) & (S1R72_ForceNAK | S1R72_ForceSTALL) || !reg[rcAREA0Join_1 + 2 * n])
 		return;
-	if (size >= max)
-		size = max;
-	else if (CONTROL(n) & S1R72_EnShortPkt)
-		CONTROL(n) &= ~S1R72_EnShortPkt;
-	else
+	if (is_short && !(CONTROL(n) & S1R72_EnShortPkt))
 		return;
+	size = min(size, max);
+	on_its_way = n;
+	yield();
+	on_its_way = 0;
+	if (nak_waits)
+		CONTROL(n) |= S1R72_ForceNAK;
+	nak_waits = false;
+	if (!CONFIG(n) || fifo[n].count < size)
+		return;
+	if (is_short)
+		CONTROL(n) &= ~S1R72_EnShortPkt;
 	for (int i = 0; i < size; i++) {
-		u8 byte = pop(n);
-
-		if (n == TO) {
-			if (byte != pattern(arrived++) && !off)
-				fault(WRONG);
-			bytes++;
-			continue;
-		}
-		if (stream_at < 8) {
-			head[stream_at++] = byte;
-			if (stream_at == 8) {
-				uint32_t was = id;
-
-				memcpy(&id, head, 4);
-				memcpy(&stream_left, head + 4, 4);
-				if (stream_left < 8 || stream_left > 1024 || id >= stream || (was + 1 != id && id && !off))
-					fault(WRONG);
-			}
-		} else if (byte != pattern(id + stream_at++)) {
+		packet[i] = pop(n);
+		if (n == TO && packet[i] != pattern(arrived++) && !off)
 			fault(WRONG);
-		}
-		if (stream_at >= 8 && stream_at == stream_left)
-			stream_at = 0;
 	}
+	if (n == TO)
+		bytes += size;
+	else
+		look_at(n, packet, size);
 	reg[SENDS + n] |= S1R72_IN_TranACK;
 }
 
@@ -641,10 +782,11 @@ static void computer(void)
 	while (!on)
 		yield();
 	while (plugged && (reg[rcD_S1R72_XcvrControl] & 3) != S1R72_OpMode_NonDriving) {
-		switch (rnd() % 3) {
+		switch (rnd() % 4 + rnd() % pace * 4) {
 		case 0: read_packet(TO); break;
 		case 1: read_packet(AUDIO); break;
-		case 2: write_packet(); break;
+		case 2: read_packet(FILES); break;
+		case 3: write_packet(); break;
 		}
 		status();
 		yield();
@@ -659,6 +801,15 @@ static void switches(void)
 		for (long steps = 0; arrived < total; steps++, yield())
 			if (steps > 200000)
 				fault(STUCK);
+		/* The streams go on, whatever was cancelled. Another cancel could hide that one stands. */
+		quiet = true;
+		for (int n = AUDIO; n <= FILES; n++) {
+			uint32_t later = stream[n].expected + 2 * REQUESTS;
+
+			for (long steps = 0; stream[n].expected < later; steps++, yield())
+				if (steps > 200000)
+					fault(STUCK);
+		}
 	} else {
 		for (int steps = rnd() % 600; steps; steps--)
 			yield();
@@ -709,11 +860,12 @@ static void play_round(void)
 	for (int n = 1; n < S1R72_MAX_ENDPOINT; n++)
 		fifo[n].count = 0;
 	blocks = next = written = sent = arrived = posted = delivered = 0;
-	stream = stream_at = 0;
-	over = on = off = false;
+	memset(stream, 0, sizeof(stream));
+	over = on = off = quiet = false;
 	plugged = true;
 	wait_for_all = rnd() % 4 == 0;
 	total = 1 + rnd() % 6000;
+	pace = 1 << rnd() % 8;
 	/* As after the computer has set the port up */
 	dev->gadget.ops->udc_start(&dev->gadget, &gadget_driver);
 	dev->state = S1R72_GD_RUN;
@@ -747,7 +899,7 @@ static void play_round(void)
 			fault(LEFT);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
 	static struct platform_device pdev;
 	bool usable = false;
@@ -756,12 +908,14 @@ int main(void)
 	signal(SIGSEGV, on_signal);
 	signal(SIGBUS, on_signal);
 	signal(SIGILL, on_signal);
-	for (int i = 0; i < 10000; i++) {
+	for (int i = 0; i < atoi(argv[1]); i++) {
 		if (!usable) {
 			memset(reg, 0, sizeof(reg));
 			reg[rcRevisionNum] = RevisionNum;
 			reg[rcCPUConfig] = LITTLE_ENDIAN | BE_MODE;
 			transmit_lock.held = false;
+			on_its_way = 0;
+			nak_waits = false;
 			if (driver->probe(&pdev))
 				return printf("the driver did not start\n"), 1;
 			dev = pdev.data;
@@ -771,7 +925,8 @@ int main(void)
 			play_round();
 		now = SIDES;
 	}
-	printf("switched off %ld times, %ld requests, %ld bytes of MIDI\n", offs, requests, bytes);
+	printf("switched off %ld times, %ld requests, %ld of them cancelled, %ld bytes of MIDI\n",
+	       offs, requests, cancels, bytes);
 	for (int i = 0; i < FAULTS; i++) {
 		bad += count[i];
 		if (count[i])
