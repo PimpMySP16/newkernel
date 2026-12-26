@@ -1,0 +1,48 @@
+Subject: drm/imx/ipuv3: Bound late frame timestamps with the panel clock
+
+Even the primary handler can be delayed. A late interrupt then shifts
+the time reported for a flip after an idle interval, even when the
+sequence number is right.
+
+Use the same frame period as the idle counter. Cap a late sample at
+the last estimate plus whole frames and one scan line of drift per
+frame. Ignore incomplete timings, the first sample after a modeset
+and ambiguous delays of at least half a frame. A prompt interrupt
+sets the time directly. No extra interrupts or waits are needed.
+
+---
+--- a/drivers/gpu/drm/imx/ipuv3/ipuv3-crtc.c
++++ b/drivers/gpu/drm/imx/ipuv3/ipuv3-crtc.c
+@@ -214,7 +214,31 @@
+ {
+ 	struct ipu_crtc *ipu_crtc = dev_id;
+ 
+-	atomic64_set(&ipu_crtc->frame_time, ktime_get());
++	struct drm_vblank_crtc *vblank = drm_crtc_vblank_crtc(&ipu_crtc->base);
++	s64 now = ktime_get();
++	s64 last = atomic64_read(&ipu_crtc->frame_time);
++	int frame = READ_ONCE(vblank->framedur_ns);
++	int line = READ_ONCE(vblank->linedur_ns);
++
++	/*
++	 * Even the hard IRQ can arrive late. The fixed panel and the
++	 * system timer share a crystal. Advance the last estimate by
++	 * whole frames, allowing one scan line of drift per frame.
++	 * Keep the actual IRQ time if it is earlier. After a long rest
++	 * that allowance naturally exceeds the entire correction.
++	 *
++	 * A modeset invalidates the estimate. Never pull an interrupt
++	 * back to a different frame or move it into the future.
++	 */
++	if (last > 0 && now > last && frame > 0 && line > 0) {
++		s64 elapsed = now - last;
++		s64 periods = div_s64(elapsed, frame);
++		s64 delay = elapsed - periods * frame;
++
++		if (periods && delay < frame / 2 && delay > periods * line)
++			now -= delay - periods * line;
++	}
++	atomic64_set(&ipu_crtc->frame_time, now);
+ 	atomic_inc(&ipu_crtc->ended);
+ 
+ 	return IRQ_WAKE_THREAD;
