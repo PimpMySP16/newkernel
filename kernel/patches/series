@@ -162,3 +162,4 @@
 0179-usb-gadget-s1r72v27-serve-the-endpoints-in-turn.patch
 0186-usb-gadget-s1r72v27-reuse-the-selected-in-fifo.patch
 0187-usb-gadget-s1r72v27-bound-bulk-writes-beside-audio.patch
+0190-usb-gadget-s1r72v27-yield-a-bulk-refill-to-audio.patch
