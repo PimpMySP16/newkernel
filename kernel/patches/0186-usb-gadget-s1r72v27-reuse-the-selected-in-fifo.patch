@@ -1,0 +1,115 @@
+Subject: usb: gadget: s1r72v27: Reuse the selected IN FIFO
+
+The interrupt handler already owns the FIFO and knows whether it is
+empty. Keep that selection until the refill. No callback has run and
+the controller lock is still held. If the FIFO was partially occupied,
+read its space again as the host can have consumed another packet.
+
+Use only the FIFO selection part of the register changes in 0177.
+Leave the cache flush, short packet control and power handling alone.
+
+---
+--- a/drivers/usb/gadget/udc/s1r72v27_udc.c
++++ b/drivers/usb/gadget/udc/s1r72v27_udc.c
+@@ -380,6 +380,9 @@
+ static int usbc_irq_FPM(S1R72XXX_USBC_DEV *usbc_dev);
+ 
+ static int handle_ep_in(S1R72XXX_USBC_EP *ep, S1R72XXX_USBC_REQ *req);
++#define S1R72_FIFO_NOT_SELECTED 0xffffffff
++static int fill_ep_in(S1R72XXX_USBC_EP *ep, S1R72XXX_USBC_REQ *req,
++	unsigned int fifo_remain);
+ static int handle_ep_out(S1R72XXX_USBC_EP *ep, S1R72XXX_USBC_REQ *req);
+ static int change_ep0_state(S1R72XXX_USBC_EP *ep, unsigned char flag);
+ static int change_epx_state(S1R72XXX_USBC_EP *ep, unsigned char flag);
+@@ -3230,6 +3233,7 @@
+ 	unsigned char	chk_ret;
+ 	int		handle_ret;		/* handle_ep() return value */
+ 	unsigned short	dummy;
++	unsigned int	fifo_remain;		/* free space of the FIFO */
+ 
+ 	DEBUG_MSG("%s, enter\n", __FUNCTION__);
+ 
+@@ -3285,8 +3289,9 @@
+ 					S1R72_JoinCPU_Wr);
+ 				/* wait for coming */
+ 				dummy = rsD_RegRead16(usbc_dev, rsFIFO_WrRemain);
++				fifo_remain = rsD_RegRead16(usbc_dev, rsFIFO_WrRemain);
+ 				/* The request can be gone when its interrupt is handled. */
+-				if ((rsD_RegRead16(usbc_dev, rsFIFO_WrRemain) > 0)
++				if ((fifo_remain > 0)
+ 					&& (list_empty(&epx->queue) == S1R72_LIST_ISNOT_EMPTY)) {
+ 					/*
+ 					 * - 1.2.2.1. Check data remain in reqest queue:
+@@ -3321,7 +3326,8 @@
+ 							change_epx_state(epx, S1R72_GD_EP_IDLE);
+ 							if (list_empty(&epx->queue) == S1R72_LIST_ISNOT_EMPTY) {
+ 								change_epx_state(epx, S1R72_GD_EP_DIN);
+-								handle_ret = handle_ep_in(epx, NULL);
++								handle_ret = fill_ep_in(epx, NULL,
++									fifo_remain);
+ 							}
+ 							request_done(epx, queued_req, 0);
+ 						}
+@@ -3341,7 +3347,8 @@
+ 								atomic_inc(&s1r72_iso_rearm);
+ 							change_epx_state(epx, S1R72_GD_EP_DIN);
+ 						}
+-						handle_ret = handle_ep_in(epx, queued_req);
++						handle_ret = fill_ep_in(epx, queued_req,
++							fifo_remain);
+ 					}
+ 				} else if ((list_empty(&epx->queue) != S1R72_LIST_ISNOT_EMPTY)
+ 					&& (epx->ep_state == S1R72_GD_EP_DIN)) {
+@@ -3623,6 +3630,16 @@
+ /* ========================================================================= */
+ static int handle_ep_in(S1R72XXX_USBC_EP *ep, S1R72XXX_USBC_REQ *req)
+ {
++	return fill_ep_in(ep, req, S1R72_FIFO_NOT_SELECTED);
++}
++
++/*
++ * The interrupt has selected the FIFO and read its free space. It passes that on,
++ * and other callers pass S1R72_FIFO_NOT_SELECTED.
++ */
++static int fill_ep_in(S1R72XXX_USBC_EP *ep, S1R72XXX_USBC_REQ *req,
++	unsigned int fifo_remain)
++{
+ 	S1R72XXX_USBC_DEV	*usbc_dev;	/* USB hardware informations */
+ 	S1R72XXX_USBC_REQ	*queued_req;	/* request */
+ 	unsigned int	access_length = 0;	/* write or read data length */
+@@ -3630,7 +3647,6 @@
+ 	unsigned int	max_fifo;		/* max fifo size */
+ 	unsigned int	length_ct = 0;		/* write data length counter */
+ 	unsigned int	write_length;		/* write data length */
+-	unsigned int	fifo_remain = 0;	/* fifo remain */
+ 	unsigned short	*fifo_16;		/* fifo pointer for 16 bit access */
+ 	unsigned char	*fifo_8;		/* fifo pointer for 8 bit access */
+ 	int		ret_val = S1R72_QUEUE_REMAIN;	/* return value */
+@@ -3686,7 +3702,8 @@
+ 			rcD_RegSet8(usbc_dev, ep->reg.ep0.EP0Control, S1R72_EP0INxOUT_IN);
+ 			max_packet = S1R72_EP0_MAX_PKT;
+ 		} else {
+-			rcD_RegSet8(usbc_dev, ep->reg.epx.EPxJoin, S1R72_JoinCPU_Wr);
++			if (fifo_remain == S1R72_FIFO_NOT_SELECTED)
++				rcD_RegSet8(usbc_dev, ep->reg.epx.EPxJoin, S1R72_JoinCPU_Wr);
+ 			max_packet = ep->wMaxPacketSize;
+ 		}
+ 
+@@ -3698,10 +3715,13 @@
+ 		 */
+ 		/* FIFO data check */
+ 		max_fifo =epx_max_packet_tbl[ep->ep_subname];
+-		/* wait for coming */
+-		dummy = rsD_RegRead16(usbc_dev, rsFIFO_WrRemain);
+-		fifo_remain =
+-			(unsigned int)rsD_RegRead16(usbc_dev, rsFIFO_WrRemain);
++		/* An empty FIFO stays empty. Anything else is read again. */
++		if (fifo_remain != max_fifo) {
++			/* wait for coming */
++			dummy = rsD_RegRead16(usbc_dev, rsFIFO_WrRemain);
++			fifo_remain =
++				(unsigned int)rsD_RegRead16(usbc_dev, rsFIFO_WrRemain);
++		}
+ 		DEBUG_MSG("%s, fifo_remain=%d\n", __FUNCTION__, fifo_remain);
+ 
+ 		/* data length to be written */
