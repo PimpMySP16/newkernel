@@ -148,6 +148,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **`.github/CODEOWNERS` removed:** eliminated automatic visual "Review requested" noise on core devteam Draft-to-Ready PRs while preserving devteam-only write/merge permissions, the active `main-protection` Repository Ruleset (`CI Gate` required, `require_extra_approval_for_unattributed_changes: true`), and `fork-pr-contributor-approval = all_external_contributors`.
 
 ### Fixed
+- The display driver rejects an overlay clipped to zero width at either side of the screen before setting up its FIFO. This avoids a division by zero and keeps partly visible overlays usable (patch `0152`).
 - A program is no longer told a frame early that the panel shows its picture. That could happen when the display's interrupt or its thread was late, and the program could then draw into the picture that was still on the panel (patch `0165`).
 - When the Ethernet PHY does not answer, the controller is stopped before its receive buffers are freed. Until then it could write packets into memory that was already in use for something else (patch `0129`).
 - The kernel no longer stops all four CPUs when it switches one of its static keys, for example when the random number generator becomes ready or the first socket asks for receive timestamps. Each switch did so once per patched place, ahead of real-time threads (patch `0106`). A Thumb-2 kernel still stops them.
