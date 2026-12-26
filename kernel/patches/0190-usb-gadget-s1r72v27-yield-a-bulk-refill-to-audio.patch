@@ -1,0 +1,235 @@
+Subject: usb: gadget: s1r72v27: Yield a high-speed bulk refill to audio
+
+A single 512-byte write on the external bus can overlap the next
+isochronous IN request. Check once after the first 224 bytes of an
+interrupt refill. Both pieces are word-aligned. A single checkpoint
+bounds the amount of extra work and lets the next bulk turn finish
+the packet even under continuous audio load.
+
+Only yield when writing a full packet into an empty FIFO and the
+write cache has drained. Keep the bulk ACK pending, never authorize a
+short packet for the prefix, and use the request byte count to finish
+the same packet on the next turn. No buffer pointer or FIFO selection
+survives a completion callback. A new packet can be transmitted only
+after the old ACK has been cleared.
+
+The controller model shows fewer missed audio packets but longer
+concurrent transfers. Confirm cache, FIFO and ACK behavior on the chip.
+
+---
+--- a/drivers/usb/gadget/udc/s1r72v27_udc.c
++++ b/drivers/usb/gadget/udc/s1r72v27_udc.c
+@@ -392,7 +392,7 @@
+ 
+ static int handle_ep_in(S1R72XXX_USBC_EP *ep, S1R72XXX_USBC_REQ *req);
+ static int fill_ep_in(S1R72XXX_USBC_EP *ep, S1R72XXX_USBC_REQ *req,
+-	unsigned int fifo_remain);
++	unsigned int fifo_remain, u8 audio);
+ static int handle_ep_out(S1R72XXX_USBC_EP *ep, S1R72XXX_USBC_REQ *req);
+ static int change_ep0_state(S1R72XXX_USBC_EP *ep, unsigned char flag);
+ static int change_epx_state(S1R72XXX_USBC_EP *ep, unsigned char flag);
+@@ -3220,6 +3220,34 @@
+ 	return 0;
+ }
+ 
++/*
++ * A 512-byte refill can occupy the bus for most of a microframe.
++ * Check once after seven 32-byte lines. Both pieces are even and
++ * fit either size of high-speed bulk FIFO.
++ */
++#define S1R72_BULK_PREFIX 224
++
++static void s1r72_ack_in(S1R72XXX_USBC_EP *ep)
++{
++	S1R72XXX_USBC_DEV *dev = ep->usbc_dev;
++
++	rcD_IntClr8(dev, ep->reg.epx.EPxIntStat, S1R72_IN_TranACK);
++}
++
++static u8 s1r72_iso_in_mask(S1R72XXX_USBC_DEV *dev)
++{
++	unsigned int i;
++	u8 mask = 0;
++
++	for (i = S1R72_GD_EPA; i < S1R72_MAX_ENDPOINT; i++) {
++		S1R72XXX_USBC_EP *ep = &dev->usbc_ep[i];
++
++		if (s1r72_ep_is_iso(ep) && (ep->bEndpointAddress & USB_DIR_IN))
++			mask |= usbc_ep_irq_tbl[i].irq_bit;
++	}
++	return mask;
++}
++
+ /* Which endpoint is next? The computer asks for an isochronous packet at a fixed time. */
+ static unsigned char next_ep_irq(S1R72XXX_USBC_DEV *usbc_dev, unsigned char epr_int)
+ {
+@@ -3303,11 +3331,16 @@
+ 			s1r72xxx_queue_log(S1R72_DEBUG_IRQ_EP, ep_num, epx_int);
+ 			DEBUG_MSG("%s, ep in=%d, 0x%04x\n", __FUNCTION__, ep_num, epx_int);
+ 			if ((epx_int & S1R72_IN_TranACK) == S1R72_IN_TranACK) {
+-				/*
+-				 * - 1.2.1. Clear interrupt:
+-				 */
+-				rcD_IntClr8(usbc_dev, epx->reg.epx.EPxIntStat,
+-					S1R72_IN_TranACK);
++				u8 audio = 0;
++
++				/* Only a bulk refill may need this ACK for a second turn. */
++
++				if (epx->ep_desc && usb_endpoint_xfer_bulk(epx->ep_desc) &&
++				    epx->wMaxPacketSize == S1R72_HS_BLK_MAX_PKT &&
++				    !epx->stale_fifo)
++					audio = s1r72_iso_in_mask(usbc_dev);
++				if (!audio)
++					s1r72_ack_in(epx);
+ 				/* Its request is gone. start_queued() sends the next. */
+ 				if (epx->stale_fifo)
+ 					break;
+@@ -3340,6 +3373,8 @@
+ 						if ((queued_req->send_zero == S1R72_SEND_ZERO)
+ 								&& ((queued_req->req.length
+ 									% epx->wMaxPacketSize ) == 0)) {
++							if (audio)
++								s1r72_ack_in(epx);
+ 							clear_epx_force_nak(usbc_dev, epx);
+ 							set_ep_enshortpkt(usbc_dev, epx);
+ 							queued_req->send_zero = S1R72_DONT_SEND_ZERO;
+@@ -3358,7 +3393,9 @@
+ 							if (list_empty(&epx->queue) == S1R72_LIST_ISNOT_EMPTY) {
+ 								change_epx_state(epx, S1R72_GD_EP_DIN);
+ 								handle_ret = fill_ep_in(epx, NULL,
+-									fifo_remain);
++									fifo_remain, audio);
++							} else if (audio) {
++								s1r72_ack_in(epx);
+ 							}
+ 							request_done(epx, queued_req, 0);
+ 						}
+@@ -3379,12 +3416,14 @@
+ 							change_epx_state(epx, S1R72_GD_EP_DIN);
+ 						}
+ 						handle_ret = fill_ep_in(epx, queued_req,
+-							fifo_remain);
++							fifo_remain, audio);
+ 					}
+-				} else if ((list_empty(&epx->queue) != S1R72_LIST_ISNOT_EMPTY)
+-					&& (epx->ep_state == S1R72_GD_EP_DIN)) {
+-					/* The packet's request was cancelled, and none followed. */
+-					epx->ep_state = S1R72_GD_EP_IDLE;
++				} else {
++					if (audio)
++						s1r72_ack_in(epx);
++					if (list_empty(&epx->queue) &&
++					    epx->ep_state == S1R72_GD_EP_DIN)
++						epx->ep_state = S1R72_GD_EP_IDLE;
+ 				}
+ 				S1R72_EPJOINCPU_CLR(usbc_dev);
+ 			}
+@@ -3727,15 +3766,17 @@
+ /* ========================================================================= */
+ static int handle_ep_in(S1R72XXX_USBC_EP *ep, S1R72XXX_USBC_REQ *req)
+ {
+-	return fill_ep_in(ep, req, S1R72_FIFO_NOT_SELECTED);
++	return fill_ep_in(ep, req, S1R72_FIFO_NOT_SELECTED, 0);
+ }
+ 
+ /*
+  * The interrupt has selected the FIFO and read its free space. It passes that on,
+- * and other callers pass S1R72_FIFO_NOT_SELECTED.
++ * and other callers pass S1R72_FIFO_NOT_SELECTED. A nonzero audio mask
++ * means this refill owns the preceding bulk ACK and must clear it before
++ * the chip can send another packet, or leave it pending to finish a prefix.
+  */
+ static int fill_ep_in(S1R72XXX_USBC_EP *ep, S1R72XXX_USBC_REQ *req,
+-	unsigned int fifo_remain)
++	unsigned int fifo_remain, u8 audio)
+ {
+ 	S1R72XXX_USBC_DEV	*usbc_dev;	/* USB hardware informations */
+ 	S1R72XXX_USBC_REQ	*queued_req;	/* request */
+@@ -3744,6 +3785,7 @@
+ 	unsigned int	max_fifo;		/* max fifo size */
+ 	unsigned int	length_ct = 0;		/* write data length counter */
+ 	unsigned int	write_length;		/* write data length */
++	unsigned int	prefix = 0;
+ 	unsigned short	*fifo_16;		/* fifo pointer for 16 bit access */
+ 	unsigned char	*fifo_8;		/* fifo pointer for 8 bit access */
+ 	int		ret_val = S1R72_QUEUE_REMAIN;	/* return value */
+@@ -3823,16 +3865,33 @@
+ 
+ 		/* data length to be written */
+ 		access_length = queued_req->req.length - queued_req->req.actual;
+-		/*
+-		 * Two full bulk packets in one FIFO can take longer to
+-		 * write than an audio interval. Leave the second for the
+-		 * next ACK while an isochronous endpoint is enabled.
+-		 */
+-		if (access_length > max_packet && ep->ep_desc &&
+-		    usb_endpoint_xfer_bulk(ep->ep_desc) &&
+-		    s1r72_iso_active(usbc_dev))
+-			access_length = max_packet;
+-		if (access_length >= fifo_remain) {
++		if (ep->ep_desc && usb_endpoint_xfer_bulk(ep->ep_desc) && max_packet) {
++			/* Only a high-speed refill can have left a prefix. Finish
++			 * it even if the isochronous endpoint has since stopped.
++			 */
++			if (max_packet == S1R72_HS_BLK_MAX_PKT &&
++			    queued_req->req.actual % S1R72_HS_BLK_MAX_PKT == S1R72_BULK_PREFIX &&
++			    access_length >= S1R72_HS_BLK_MAX_PKT - S1R72_BULK_PREFIX) {
++				prefix = S1R72_BULK_PREFIX;
++				if (fifo_remain == max_fifo) {
++					/* A flush discarded the unsent bytes. */
++					queued_req->req.actual -= prefix;
++					access_length += prefix;
++					prefix = 0;
++				}
++			}
++			if (prefix || s1r72_iso_active(usbc_dev))
++				access_length = min(access_length, max_packet - prefix);
++		}
++		if (audio && (prefix + access_length != max_packet ||
++			      fifo_remain + prefix != max_fifo ||
++			      ep->fifo_addup == FIFO_ADDUP_ODD)) {
++			s1r72_ack_in(ep);
++			audio = 0;
++		}
++		/* The remainder fits exactly on a single-packet FIFO. */
++		if (access_length > fifo_remain ||
++		    (access_length == fifo_remain && !prefix)) {
+ 			if (fifo_remain < max_packet) {
+ 				access_length = 0;
+ 			} else {
+@@ -3891,9 +3950,31 @@
+ 			ep->fifo_addup = FIFO_ADDUP_CLR;
+ 		}
+ 		length_ct = access_length;
+-		write_length = access_length;
+-		fifo_16 = (unsigned short*) (queued_req->req.buf
+-			+ queued_req->req.actual);
++		write_length = prefix + access_length;
++		fifo_16 = (unsigned short *)(queued_req->req.buf + queued_req->req.actual);
++		/*
++		 * With a full bulk packet the chip cannot transmit until the
++		 * last word. Leave the preceding ACK asserted until then. If
++		 * audio arrives, drain the cache and leave a partial packet
++		 * in this FIFO. The next round continues from req.actual.
++		 */
++		if (audio) {
++			if (!prefix) {
++				unsigned int i;
++
++				for (i = 0; i < S1R72_BULK_PREFIX / 2; i++)
++					rsD_RegWrite16(usbc_dev, rsFIFO_Wr, fifo_16[i]);
++				fifo_16 += S1R72_BULK_PREFIX / 2;
++				length_ct -= S1R72_BULK_PREFIX;
++				if ((rcD_RegRead8(usbc_dev, rcD_S1R72_EPrIntStat) & audio) &&
++				    check_fifo_cache(usbc_dev) == S1R72_CACHE_REMAIN_OK) {
++					queued_req->req.actual += access_length - length_ct;
++					S1R72_EPJOINCPU_CLR(usbc_dev);
++					return ret_val;
++				}
++			}
++			s1r72_ack_in(ep);
++		}
+ 		while (length_ct > 1) {
+ 			rsD_RegWrite16(usbc_dev, rsFIFO_Wr, *fifo_16);
+ 			DEBUG_MSG("%s, data=0x%04x\n", __FUNCTION__, *fifo_16);
