@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Added
 - DJS-1000 exit codes, supported firmware and the checks that need a unit (`docs/01-bringup/DJS1000-DIAGNOSTIC.md`).
 - A second DJS-1000 device tree enables the screen, the touch strip, audio, Ethernet, USB and DIN MIDI.
+- A library that draws with the 2D core without OpenGL, and a program that dims, warms or greys the whole screen (`userspace/`). Not run on a unit.
 - `launch-kernel.sh --app ID` starts an app on Linux 6.12 on either unit. The DJS-1000 starts apps the way the SP-16 does, with the second device tree.
 - App starts on either unit no longer show the loader's colour bands, and keep the display running until the first picture. An app can add a `splash.bmp` to show while it loads. `launch-kernel.sh --bands` brings the bands back.
 - A guided hardware check app for Linux 6.12 (`bootmenu-app/hw-check/`). It tests the unit's screen, controls, audio, MIDI, network and USB, and saves the results on the stick. `args=` in its `app.ini` picks the tests to run.
@@ -77,6 +78,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - A MIDI port no longer sends wrong bytes when a program writes while the port is still sending (patch `0166`). `tests/rawmidi-write.py` runs the kernel's code against a driver that takes data at the worst moment.
 - The DIN MIDI port drops bytes that come in while no program listens (patch `0168`). Before, if the output was still open, they arrived with the first byte after the next open. The driver also no longer uses a NULL pointer when a byte comes in while a program opens or closes the port.
 - The DIN MIDI port waits until its last bytes are sent before it closes, unless the program is killed (patch `0167`). Before, it discarded what the UART had not sent yet, so a last "all notes off" could be lost. `tests/qemu-midi-close.py` checks it in QEMU.
+- The display's interrupt reads one register of the chip instead of 18 before it knows what has come. Other interrupts wait less for it (patch `0182`). Checked on the host model and with the real driver on a simulated display controller, not on a unit.
 - The SPI driver no longer drains the buffers of the L2 cache for every word it sends. A panel exchange did that 39 times and now does it 7 times (patch `0159`).
 - The kernel prepares for four chip selects per SPI device instead of 16, as mainline does again. It goes through all of them several times for each message (patch `0160`).
 - The Ethernet driver copies outgoing packets into uncached buffers (patch `0161`). The copy no longer takes room in the caches and does not have to be flushed. Large TCP packets get two missing memory barriers. `tests/fec-send.py` runs the driver's code against a model of the controller.
