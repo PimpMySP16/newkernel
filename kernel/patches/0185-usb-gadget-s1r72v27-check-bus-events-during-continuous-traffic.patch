@@ -1,0 +1,39 @@
+Subject: usb: gadget: s1r72v27: Check bus events during continuous traffic
+
+After the driver refills the FIFO before a completion, the host may
+have read that packet by the time the completion returns. With two
+busy endpoints the loop can keep finding work. The interrupt handler
+limits its outer loop, but never reaches it to notice a bus reset or
+a change on VBUS.
+
+Limit the number of endpoint events in each pass to the size of the
+endpoint array. The outer loop checks the bus and services any pending
+interrupts again. Keep the existing endpoint order and avoid extra
+register accesses if there is only one packet.
+
+---
+--- a/drivers/usb/gadget/udc/s1r72v27_udc.c
++++ b/drivers/usb/gadget/udc/s1r72v27_udc.c
+@@ -3193,6 +3193,7 @@
+ /* ========================================================================= */
+ static int usbc_irq_EP(S1R72XXX_USBC_DEV *usbc_dev)
+ {
++	unsigned int	budget = S1R72_MAX_ENDPOINT;
+ 	S1R72XXX_USBC_REQ	*queued_req;	/* request */
+ 	S1R72XXX_USBC_EP	*epx;		/* endpoint */
+ 	unsigned char	epr_int;		/* EPrIntStat */
+@@ -3213,7 +3214,13 @@
+ 	s1r72xxx_queue_log(S1R72_DEBUG_IRQ_EP, D_EPrIntStat, epr_int);
+ 	DEBUG_MSG("%s, EPrIntStat=0x%02x\n", __FUNCTION__, epr_int);
+ 
+-	while (epr_int != S1R72_IRQ_NONE) {
++	/*
++	 * A refill can finish before we return its predecessor. Even when
++	 * packets keep coming, let the outer loop check VBUS and bus reset.
++	 * Pending endpoints stay asserted until their events are handled.
++	 */
++	while (epr_int != S1R72_IRQ_NONE && budget) {
++		budget--;
+ 		DEBUG_MSG("%s, EPrIntStat=0x%02x\n", __FUNCTION__, epr_int);
+ 		/*
+ 		 * - 1.1. Search interrupt source:
