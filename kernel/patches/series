@@ -94,6 +94,7 @@
 0151-drm-imx-ipuv3-offer-the-panel-s-gamma-curve.patch
 0176-drm-imx-ipuv3-don-t-report-an-overlay-s-picture-a-frame-early.patch
 0183-gpu-ipu-v3-don-t-set-the-same-alpha-key-and-place-again.patch
+0184-gpu-ipu-v3-hand-everything-over-before-the-screen-comes-on.patch
 0120-drm-etnaviv-give-events-back-when-power-up-fails.patch
 0121-drm-etnaviv-cool-only-an-awake-gpu.patch
 0122-drm-etnaviv-hold-module-clocks-while-scaling.patch
