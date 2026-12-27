@@ -8,24 +8,68 @@ same substream lock. Keep every ready notification for registered
 listeners, including edge-triggered pollers with unread data.
 
 Keep the first event cheap. Short-circuit the no-clock case before
-taking the lock, publish the byte write position once and avoid
-clearing an already zeroed timestamp payload. A short frame following
-a full one still clears its payload. No batching or threshold change.
+taking the lock and publish the byte write position once. Construct
+timestamped frames in the ring under the same lock, clearing reserved
+bytes and padding on every use. No batching or threshold change.
 
 ---
 --- a/sound/core/rawmidi.c
 +++ b/sound/core/rawmidi.c
-@@ -1105,7 +1105,9 @@
- 			frame.length = get_aligned_size(runtime, src_count);
- 			if (!frame.length)
- 				break;
--			memset(frame.data, 0, SNDRV_RAWMIDI_FRAMING_DATA_LENGTH);
-+			/* Only a reused frame can contain earlier payload. */
-+			if (src_count != orig_count)
-+				memset(frame.data, 0, sizeof(frame.data));
+@@ -1084,34 +1084,36 @@
+ 			const unsigned char *buffer, int src_count, const struct timespec64 *tstamp)
+ {
+ 	struct snd_rawmidi_runtime *runtime = substream->runtime;
+-	struct snd_rawmidi_framing_tstamp *dest_ptr;
+-	struct snd_rawmidi_framing_tstamp frame = { .tv_sec = tstamp->tv_sec, .tv_nsec = tstamp->tv_nsec };
++	struct snd_rawmidi_framing_tstamp *frame;
+ 	int orig_count = src_count;
+-	int frame_size = sizeof(struct snd_rawmidi_framing_tstamp);
+-	int align = get_align(runtime);
++	int frame_size = sizeof(*frame);
+ 
+ 	BUILD_BUG_ON(frame_size != 0x20);
+ 	if (snd_BUG_ON((runtime->hw_ptr & 0x1f) != 0))
+ 		return -EINVAL;
+ 
+-	while (src_count > align) {
++	/* The caller aligned the count and each full payload is 16 bytes. */
++	while (src_count > 0) {
++		int length = min(src_count, SNDRV_RAWMIDI_FRAMING_DATA_LENGTH);
++
+ 		if ((int)(runtime->buffer_size - runtime->avail) < frame_size) {
+ 			runtime->xruns += src_count;
+ 			break;
  		}
- 		memcpy(frame.data, buffer, frame.length);
- 		buffer += frame.length;
+-		if (src_count >= SNDRV_RAWMIDI_FRAMING_DATA_LENGTH)
+-			frame.length = SNDRV_RAWMIDI_FRAMING_DATA_LENGTH;
+-		else {
+-			frame.length = get_aligned_size(runtime, src_count);
+-			if (!frame.length)
+-				break;
+-			memset(frame.data, 0, SNDRV_RAWMIDI_FRAMING_DATA_LENGTH);
+-		}
+-		memcpy(frame.data, buffer, frame.length);
+-		buffer += frame.length;
+-		src_count -= frame.length;
+-		dest_ptr = (struct snd_rawmidi_framing_tstamp *) (runtime->buffer + runtime->hw_ptr);
+-		*dest_ptr = frame;
++		frame = (void *)(runtime->buffer + runtime->hw_ptr);
++		frame->frame_type = 0;
++		frame->length = length;
++		memset(frame->reserved, 0, sizeof(frame->reserved));
++		frame->tv_sec = tstamp->tv_sec;
++		frame->tv_nsec = tstamp->tv_nsec;
++		if (length < SNDRV_RAWMIDI_FRAMING_DATA_LENGTH)
++			memset(frame->data, 0, sizeof(frame->data));
++		if (length == 1)
++			frame->data[0] = *buffer;
++		else
++			memcpy(frame->data, buffer, length);
++		buffer += length;
++		src_count -= length;
+ 		runtime->avail += frame_size;
+ 		runtime->hw_ptr += frame_size;
+ 		if (runtime->hw_ptr == runtime->buffer_size)
 @@ -1122,9 +1124,13 @@
  
  static struct timespec64 get_framing_tstamp(struct snd_rawmidi_substream *substream)
