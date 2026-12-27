@@ -25,9 +25,13 @@ cannot extend a refill and an immediate requeue also checks for audio.
 Distinguish that state from an acknowledged zero-length packet. Do not
 carry a request pointer or FIFO selection across giveback.
 
-The model shows faster sustained transfers under audio load. Files
-can still take longer than on main. Check bus timing, cache, ACK
-retention and callback requeue on the physical controller.
+Select an active stream's CPU write port and its fixed endpoint in
+one word. The previous refill has drained its write cache and cleared
+Join. Check free space in one paired read. Keep the existing selector
+and additional read for ordinary traffic.
+
+The controller model shows faster file transfers alongside audio.
+Measure throughput, cache drain and endpoint mapping on the unit.
 
 ---
 --- a/drivers/usb/gadget/udc/s1r72xxx_udc.h
@@ -217,7 +221,7 @@ retention and callback requeue on the physical controller.
  /* Which endpoint is next? The computer asks for an isochronous packet at a fixed time. */
  static unsigned char next_ep_irq(S1R72XXX_USBC_DEV *usbc_dev, unsigned char epr_int)
  {
-@@ -3303,11 +3412,19 @@
+@@ -3303,23 +3412,39 @@
  			s1r72xxx_queue_log(S1R72_DEBUG_IRQ_EP, ep_num, epx_int);
  			DEBUG_MSG("%s, ep in=%d, 0x%04x\n", __FUNCTION__, ep_num, epx_int);
  			if ((epx_int & S1R72_IN_TranACK) == S1R72_IN_TranACK) {
@@ -242,7 +246,33 @@ retention and callback requeue on the physical controller.
  				/* Its request is gone. start_queued() sends the next. */
  				if (epx->stale_fifo)
  					break;
-@@ -3335,11 +3452,14 @@
+ 
+ 				/*
+-				 * - 1.2.2. Check data remain in FIFO:
+-				 *  - set Join register and read RdRemain.
++				 * Enabling endpoint N joins it to area N. During a
++				 * measured stream, select CPU write and preserve that
++				 * mapping in one word. The PIO driver owns both bytes.
++				 * The preceding write already drained its cache and
++				 * released Join. Read both free-space bytes together.
+ 				 */
+-				rcD_RegSet8(usbc_dev, epx->reg.epx.EPxJoin,
+-					S1R72_JoinCPU_Wr);
+-				/* wait for coming */
+-				dummy = rsD_RegRead16(usbc_dev, rsFIFO_WrRemain);
++				if ((audio || s1r72_ep_is_iso(epx)) &&
++				    s1r72_streaming_bulk(usbc_dev)) {
++					rsD_RegWrite16(usbc_dev, epx->reg.epx.EPxJoin,
++						       BIT(8 + ep_num) | S1R72_JoinCPU_Wr);
++				} else {
++					rcD_RegSet8(usbc_dev, epx->reg.epx.EPxJoin,
++						    S1R72_JoinCPU_Wr);
++					dummy = rsD_RegRead16(usbc_dev, rsFIFO_WrRemain);
++				}
+ 				fifo_remain = rsD_RegRead16(usbc_dev, rsFIFO_WrRemain);
+ 				/* The request can be gone when its interrupt is handled. */
+ 				if ((fifo_remain > 0)
+@@ -3335,11 +3460,14 @@
  					queued_req = list_entry(epx->queue.next,
  						S1R72XXX_USBC_REQ, queue);
  					/* transfer completed */
@@ -258,7 +288,7 @@ retention and callback requeue on the physical controller.
  							clear_epx_force_nak(usbc_dev, epx);
  							set_ep_enshortpkt(usbc_dev, epx);
  							queued_req->send_zero = S1R72_DONT_SEND_ZERO;
-@@ -3355,12 +3475,27 @@
+@@ -3355,12 +3483,27 @@
  							 */
  							list_del_init(&queued_req->queue);
  							change_epx_state(epx, S1R72_GD_EP_IDLE);
@@ -288,7 +318,7 @@ retention and callback requeue on the physical controller.
  						}
  					/* FIFO is empty and data remain in queue to be send */
  					} else {
-@@ -3373,18 +3508,22 @@
+@@ -3373,18 +3516,22 @@
  						 * (an isochronous stream: tens of ms, until the
  						 * host re-synced). Arm it again.
  						 */
@@ -317,7 +347,7 @@ retention and callback requeue on the physical controller.
  				}
  				S1R72_EPJOINCPU_CLR(usbc_dev);
  			}
-@@ -3727,23 +3866,31 @@
+@@ -3727,23 +3874,31 @@
  /* ========================================================================= */
  static int handle_ep_in(S1R72XXX_USBC_EP *ep, S1R72XXX_USBC_REQ *req)
  {
@@ -352,7 +382,7 @@ retention and callback requeue on the physical controller.
  	unsigned short	*fifo_16;		/* fifo pointer for 16 bit access */
  	unsigned char	*fifo_8;		/* fifo pointer for 8 bit access */
  	int		ret_val = S1R72_QUEUE_REMAIN;	/* return value */
-@@ -3812,8 +3959,17 @@
+@@ -3812,8 +3967,17 @@
  		 */
  		/* FIFO data check */
  		max_fifo =epx_max_packet_tbl[ep->ep_subname];
@@ -372,7 +402,7 @@ retention and callback requeue on the physical controller.
  			/* wait for coming */
  			dummy = rsD_RegRead16(usbc_dev, rsFIFO_WrRemain);
  			fifo_remain =
-@@ -3823,16 +3979,43 @@
+@@ -3823,16 +3987,43 @@
  
  		/* data length to be written */
  		access_length = queued_req->req.length - queued_req->req.actual;
@@ -426,7 +456,7 @@ retention and callback requeue on the physical controller.
  			if (fifo_remain < max_packet) {
  				access_length = 0;
  			} else {
-@@ -3890,10 +4073,49 @@
+@@ -3890,10 +4081,49 @@
  			 */
  			ep->fifo_addup = FIFO_ADDUP_CLR;
  		}
@@ -479,7 +509,7 @@ retention and callback requeue on the physical controller.
  		while (length_ct > 1) {
  			rsD_RegWrite16(usbc_dev, rsFIFO_Wr, *fifo_16);
  			DEBUG_MSG("%s, data=0x%04x\n", __FUNCTION__, *fifo_16);
-@@ -3955,7 +4177,8 @@
+@@ -3955,7 +4185,8 @@
  		queued_req->req.actual += access_length;
  
  		/* clear Join */
