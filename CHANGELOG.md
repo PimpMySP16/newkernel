@@ -109,6 +109,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - When memory runs short, the kernel drops remembered file names and files. It now gives up a lock after each 128 of them instead of up to 1024, so audio waits for a shorter time (patch `0133`).
 - When the kernel compacts memory, the CPU gives its free pages back in short steps, and audio can run between them (patch `0126`).
 - Opening files in large folders on FAT sticks and on the internal storage is much faster. The kernel skips other names without converting them (patch `0136`), and starts each search at the file that it found last (patch `0137`). Names with other characters than ASCII take as long as before.
+- FAT lookups skip redundant case conversions and reuse the current directory block when a long name fits in it (patch `0191`).
 - The full kernel leaves out 78 options that only Bluetooth, Wi-Fi, NFS, UBIFS and other boards had needed. One of them tested itself at every start, for about 0.2 seconds. The image gets 387 KB smaller. The key store for programs (`keyctl`) is off too.
 - The full kernel also leaves out drivers for hardware that neither unit has: touchscreens, matrix keyboards, power chips, port expanders, network chips and USB controllers of other boards. It no longer makes 16 RAM disks at every start, and unpacks start files in gzip and xz only.
 - The full kernel can no longer load modules, as the trimmed `min` config. Everything is built in, and no module was ever shipped. The names and checksums of the exported functions are gone from memory.

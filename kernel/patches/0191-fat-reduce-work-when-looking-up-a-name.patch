@@ -1,0 +1,86 @@
+Subject: fat: do less work when looking up a name
+
+Files in a sample folder often share a prefix. When the bytes already
+match, skip the case tables. If the on-disk table leaves a short name
+byte unchanged, there is no need to compare the same folded byte twice.
+Both character ranges use unsigned arithmetic and exclude non-ASCII
+values on their own.
+
+After checking a possible long name, the scanner goes back to the first
+slot for the full parser. Keep the buffer if the slot is still in it.
+Use the block of the last byte consumed, since the cursor can point at
+the start of the next block. For a name spanning blocks, use the usual
+release and read path.
+
+---
+--- a/fs/fat/dir.c
++++ b/fs/fat/dir.c
+@@ -503,7 +503,7 @@
+  */
+ static inline bool fat_ascii_alnum(unsigned int c)
+ {
+-	return c < 0x80 && ((c | 0x20) - 'a' < 26 || c - '0' < 10);
++	return c - '0' < 10 || (c | 0x20) - 'a' < 26;
+ }
+ 
+ static bool fat_short_differs(struct msdos_sb_info *sbi,
+@@ -511,7 +511,7 @@
+ 			      const unsigned char *name, int len)
+ {
+ 	struct nls_table *nls = sbi->nls_io;
+-	unsigned char c, want;
++	unsigned char c, lower, want;
+ 	int i;
+ 
+ 	for (i = 0; i < 8 && fat_ascii_alnum(de->name[i]); i++) {
+@@ -519,9 +519,13 @@
+ 			return true;
+ 		/* The name may be shown in lower case. */
+ 		c = de->name[i];
++		if (c == name[i])
++			continue;
+ 		want = nls_tolower(nls, name[i]);
+-		if (nls_tolower(nls, c) != want &&
+-		    nls_tolower(nls, nls_tolower(sbi->nls_disk, c)) != want)
++		if (nls_tolower(nls, c) == want)
++			continue;
++		lower = nls_tolower(sbi->nls_disk, c);
++		if (lower == c || nls_tolower(nls, lower) != want)
+ 			return true;
+ 	}
+ 	return false;
+@@ -541,8 +545,10 @@
+ 
+ 		if (pos == len)
+ 			return c != 0;
+-		if (!c || (fat_ascii_alnum(c) &&
+-			   nls_tolower(nls, c) != nls_tolower(nls, name[pos])))
++		if (!c)
++			return true;
++		if (c != name[pos] && fat_ascii_alnum(c) &&
++		    nls_tolower(nls, c) != nls_tolower(nls, name[pos]))
+ 			return true;
+ 	}
+ 	return false;
+@@ -589,7 +595,20 @@
+ 		    fat_short_differs(sbi, *de, name, len))
+ 			continue;
+ 
+-		/* Go back, for the caller to look at all of it. */
++		/*
++		 * The parser needs the first slot again. If it is still in
++		 * this block, keep the reference and reproduce the cursor
++		 * returned by fat_get_entry_eod(). The last entry can end
++		 * exactly on a block boundary.
++		 */
++		if ((start >> dir->i_sb->s_blocksize_bits) ==
++		    ((*pos - 1) >> dir->i_sb->s_blocksize_bits)) {
++			unsigned int offset = start & (dir->i_sb->s_blocksize - 1);
++
++			*de = (struct msdos_dir_entry *)((*bh)->b_data + offset);
++			*pos = start + sizeof(**de);
++			return 0;
++		}
+ 		brelse(*bh);
+ 		*bh = NULL;
+ 		*pos = start;
