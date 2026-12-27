@@ -37,8 +37,24 @@ packet in flight. Resume at the saved offset or replay a prefix
 if the FIFO was flushed. Skip redundant NAK clears on acknowledged
 full refills of these streams. Leave forced and short writes alone.
 
-The controller model shows faster file transfers alongside audio.
-Verify ACKs, cache drain, audio gaps and throughput on the unit.
+The initial file packet has no previous ACK to yield on. When a
+measured audio refill comes within one word time of the budget,
+check after 188 bytes on a fresh aligned request of 16 KiB or more.
+Only defer if the audio interrupt is asserted and the cache drained.
+Resume under the lock after audio service or when the interrupt
+source is disabled, even if an unrelated audio endpoint stays open.
+Keep the stream across immediate callback requeues.
+Discard the pending endpoint number on cancellation. The usual prefix replay handles
+an empty FIFO. Leave smaller and ordinary requests alone.
+
+During this burst use the IN endpoint summary. The only enabled IN
+cause is TranACK. Allow one extra lock break for pending audio but
+bound the number of deferrals so other endpoints still get a turn.
+While a time-critical file request is active, return to the IRQ core
+after 48 iterations instead of 64 to shorten the service interval.
+
+The controller model shows shorter audio gaps and file completion
+times. Verify first-packet retention, ACKs and timing on the unit.
 
 ---
 --- a/drivers/usb/gadget/udc/s1r72xxx_udc.h
@@ -51,18 +67,25 @@ Verify ACKs, cache drain, audio gaps and throughput on the unit.
  	S1R72_GD_MAX_EP_STATE,
  	S1R72_GD_EP_DONT_CHG
  };
-@@ -427,6 +428,10 @@
+@@ -427,7 +428,16 @@
  	unsigned char vbus_timer_state;		/* VBUS timer state */
  	/* Definitions of Hardware Specific */
  	S1R72XXX_USBC_EP usbc_ep[S1R72_MAX_ENDPOINT];
+-	bool finish_round;			/* other endpoints had to wait */
 +	/* Only the interrupt handler accesses these fields. */
 +	u8 timed_iso;				/* full audio refill in this IRQ */
 +	u8 stream_iso;				/* audio IRQ left room for bulk */
 +	bool bulk_irq;				/* excludes mixed samples */
- 	bool finish_round;			/* other endpoints had to wait */
++	u8 finish_round;			/* rounds other endpoints waited */
++	/* A timing hint for queue startup. Check live IRQ status under lock. */
++	atomic_t tight_iso;
++	u8 first_ep;				/* partial first packet, no bulk ACK */
++	u8 first_iso;				/* pending IN bit while first_ep is set */
++	u8 mixed_ep;				/* file stream that yielded at startup */
  	unsigned char vbus_state;		/* VBUS state */
  	unsigned char softconnect;		/* gadget core asked for pull-up */
-@@ -449,6 +454,7 @@
+ 	unsigned char asleep;			/* told to sleep, not active again yet */
+@@ -449,6 +459,7 @@
  	struct usb_request req;			/* USB request structure */
  	struct list_head queue;			/* queue list */
  	unsigned char send_zero;		/* send zero */
@@ -104,16 +127,32 @@ Verify ACKs, cache drain, audio gaps and throughput on the unit.
  static void s1r72_iso_completed(void)
  {
  	ktime_t now = ktime_get();
-@@ -392,7 +417,7 @@
+@@ -391,8 +416,9 @@
+ static int usbc_irq_FPM(S1R72XXX_USBC_DEV *usbc_dev);
  
  static int handle_ep_in(S1R72XXX_USBC_EP *ep, S1R72XXX_USBC_REQ *req);
++static bool s1r72_finish_first(S1R72XXX_USBC_DEV *dev);
  static int fill_ep_in(S1R72XXX_USBC_EP *ep, S1R72XXX_USBC_REQ *req,
 -	unsigned int fifo_remain);
 +	unsigned int fifo_remain, u8 audio);
  static int handle_ep_out(S1R72XXX_USBC_EP *ep, S1R72XXX_USBC_REQ *req);
  static int change_ep0_state(S1R72XXX_USBC_EP *ep, unsigned char flag);
  static int change_epx_state(S1R72XXX_USBC_EP *ep, unsigned char flag);
-@@ -1406,6 +1431,7 @@
+@@ -1223,6 +1249,13 @@
+ 	DEBUG_MSG("%s, change_epx_state call\n", __FUNCTION__);
+ 	change_epx_state(ep, S1R72_GD_EP_INIT);
+ 	S1R72_AREAxJOIN_DIS(usbc_dev, ep->ep_subname);
++	if (ep->ep_subname == usbc_dev->first_ep)
++		usbc_dev->first_ep = 0;
++	if (ep->ep_subname == usbc_dev->mixed_ep)
++		usbc_dev->mixed_ep = 0;
++	if (usbc_dev->first_ep &&
++	    usbc_dev->first_iso == S1R72_EPINT_ENB(ep->ep_subname))
++		s1r72_finish_first(usbc_dev);
+ 
+ 	/*
+ 	 * - 4. Enable IRQ:
+@@ -1406,6 +1439,7 @@
  	_req->status = -EINPROGRESS;
  	_req->actual = 0;
  	req->send_zero = _req->zero;
@@ -121,7 +160,17 @@ Verify ACKs, cache drain, audio gaps and throughput on the unit.
  	DEBUG_MSG("%s, len=0x%d, zero=%d, actual=%d\n",
  		__FUNCTION__, _req->length, _req->zero, _req->actual);
  
-@@ -2014,12 +2040,41 @@
+@@ -1579,6 +1613,9 @@
+ 	 * - 4. Dequeue the remaining data:
+ 	 *  - delete queue from list.(calls request_done() with -ECONNRESET)
+ 	 */
++	if (usbc_dev->first_ep && ep->ep_subname == usbc_dev->first_ep &&
++	    list_is_first(&req->queue, &ep->queue))
++		usbc_dev->first_ep = 0;
+ 	/* escape CPU_Cut: the first read only ends it, its data is not valid */
+ 	dummy = rcD_RegRead8(usbc_dev, rcPM_Control_1);
+ 	sends = (ep->ep_subname != S1R72_GD_EP0) && ep->ep_desc
+@@ -2014,12 +2051,77 @@
   *			in case of error, return error code.
   */
  /* ========================================================================= */
@@ -143,6 +192,38 @@ Verify ACKs, cache drain, audio gaps and throughput on the unit.
 + */
 +#define S1R72_STREAM_ROOM_NS (125000 - (S1R72_STREAM_WORDS + 7) * 260)
 +
++/*
++ * Near the limit (one word time of margin), the first file packet
++ * can already be late for audio before it earns a bulk ACK. Reserve
++ * time for FIFO selection and cache drain before the first checkpoint.
++ */
++#define S1R72_FIRST_CUT 188
++
++/*
++ * Caller holds the lock. The first prefix cannot generate a bulk
++ * interrupt. Finish it after the audio round, or when audio is
++ * disabled. Cancellation and disable drop the endpoint number.
++ * Never retain a request pointer across the unlock or a callback.
++ */
++static bool s1r72_finish_first(S1R72XXX_USBC_DEV *dev)
++{
++	S1R72XXX_USBC_EP *ep;
++	S1R72XXX_USBC_REQ *req;
++
++	if (!dev->first_ep || dev->asleep)
++		return false;
++	ep = &dev->usbc_ep[dev->first_ep];
++	dev->first_ep = 0;
++	if (!ep->ep_desc || ep->ep_state != S1R72_GD_EP_DIN ||
++	    list_empty(&ep->queue))
++		return false;
++	req = list_entry(ep->queue.next, S1R72XXX_USBC_REQ, queue);
++	if (!req->stream_bulk || req->req.actual != S1R72_FIRST_CUT)
++		return false;
++	handle_ep_in(ep, req);
++	return true;
++}
++
  static irqreturn_t s1r72xxx_usbc_irq_timed(int irq, void *_dev)
  {
 -	ktime_t t0 = ktime_get();
@@ -161,13 +242,39 @@ Verify ACKs, cache drain, audio gaps and throughput on the unit.
 +	elapsed = end - t0;
 +	us = ktime_us_delta(end, t0);
 +	/* A bulk IRQ consumes the previous estimate. It cannot refresh it. */
-+	if (!dev->bulk_irq)
++	if (!dev->bulk_irq) {
 +		dev->stream_iso = elapsed > 0 && elapsed <= S1R72_STREAM_ROOM_NS ?
 +				  dev->timed_iso : 0;
++		atomic_set(&dev->tight_iso,
++			   elapsed >= S1R72_STREAM_ROOM_NS - 260 ?
++			   dev->stream_iso : 0);
++	}
  
  	if (us > s1r72_irq_max_us)
  		s1r72_irq_max_us = (u32)us;
-@@ -3220,6 +3275,67 @@
+@@ -2069,7 +2171,8 @@
+ 		return IRQ_NONE;
+ 	}
+ 	{
+-	unsigned int irq_budget = 64;
++	/* Return earlier to the IRQ core during a time-critical burst. */
++	unsigned int irq_budget = usbc_dev->mixed_ep ? 48 : 64;
+ 
+ 	while (main_irq != S1R72_IRQ_NONE) {
+ 		if (irq_budget-- == 0) {
+@@ -2123,6 +2226,11 @@
+ 		if (retval != S1R72_PM_CHANGE_TO_SLEEP) {
+ 			spin_unlock_irqrestore(&usbc_dev->lock, flags);
+ 			spin_lock_irqsave(&usbc_dev->lock, flags);
++			if (usbc_dev->first_ep && s1r72_finish_first(usbc_dev)) {
++				usbc_dev->bulk_irq = true;
++				spin_unlock_irqrestore(&usbc_dev->lock, flags);
++				spin_lock_irqsave(&usbc_dev->lock, flags);
++			}
+ 		}
+ 		/*
+ 		 * - 2.3. Interrupt source is not for this driver:
+@@ -3220,6 +3328,67 @@
  	return 0;
  }
  
@@ -235,7 +342,41 @@ Verify ACKs, cache drain, audio gaps and throughput on the unit.
  /* Which endpoint is next? The computer asks for an isochronous packet at a fixed time. */
  static unsigned char next_ep_irq(S1R72XXX_USBC_DEV *usbc_dev, unsigned char epr_int)
  {
-@@ -3303,23 +3419,39 @@
+@@ -3249,7 +3418,7 @@
+ /* ========================================================================= */
+ static int usbc_irq_EP(S1R72XXX_USBC_DEV *usbc_dev)
+ {
+-	bool finish_round = usbc_dev->finish_round;
++	u8 finish_round = usbc_dev->finish_round;
+ 	unsigned int	budget = S1R72_MAX_ENDPOINT;
+ 	S1R72XXX_USBC_REQ	*queued_req;	/* request */
+ 	S1R72XXX_USBC_EP	*epx;		/* endpoint */
+@@ -3269,7 +3438,7 @@
+ 	 *  - read D_EPrIntStat call handle_ep() that is set parameter related to
+ 	 *    interrupt source. each endpoint gets at most one turn.
+ 	 */
+-	usbc_dev->finish_round = false;
++	usbc_dev->finish_round = 0;
+ 	epr_int = rcD_RegRead8(usbc_dev, rcD_S1R72_EPrIntStat);
+ 	s1r72xxx_queue_log(S1R72_DEBUG_IRQ_EP, D_EPrIntStat, epr_int);
+ 	DEBUG_MSG("%s, EPrIntStat=0x%02x\n", __FUNCTION__, epr_int);
+@@ -3298,28 +3467,54 @@
+ 		 * - 1.2. IN endpoint:
+ 		 */
+ 		case USB_DIR_IN:
+-			epx_int = rcD_RegRead8(usbc_dev, epx->reg.epx.EPxIntStat);
++			/*
++			 * EPrIntStat reports enabled causes only. ep_enable
++			 * enables just IN_TranACK for IN endpoints. The status
++			 * is sampled again after any callback that drops the lock.
++			 */
++			if (usbc_dev->mixed_ep && epx->ep_desc &&
++			    (ep_num == usbc_dev->mixed_ep || s1r72_ep_is_iso(epx)) &&
++			    s1r72_has_stream(usbc_dev, true))
++				epx_int = S1R72_IN_TranACK;
++			else
++				epx_int = rcD_RegRead8(usbc_dev, epx->reg.epx.EPxIntStat);
+ 
  			s1r72xxx_queue_log(S1R72_DEBUG_IRQ_EP, ep_num, epx_int);
  			DEBUG_MSG("%s, ep in=%d, 0x%04x\n", __FUNCTION__, ep_num, epx_int);
  			if ((epx_int & S1R72_IN_TranACK) == S1R72_IN_TranACK) {
@@ -286,7 +427,7 @@ Verify ACKs, cache drain, audio gaps and throughput on the unit.
  				fifo_remain = rsD_RegRead16(usbc_dev, rsFIFO_WrRemain);
  				/* The request can be gone when its interrupt is handled. */
  				if ((fifo_remain > 0)
-@@ -3335,11 +3467,14 @@
+@@ -3335,11 +3530,14 @@
  					queued_req = list_entry(epx->queue.next,
  						S1R72XXX_USBC_REQ, queue);
  					/* transfer completed */
@@ -302,7 +443,7 @@ Verify ACKs, cache drain, audio gaps and throughput on the unit.
  							clear_epx_force_nak(usbc_dev, epx);
  							set_ep_enshortpkt(usbc_dev, epx);
  							queued_req->send_zero = S1R72_DONT_SEND_ZERO;
-@@ -3355,12 +3490,27 @@
+@@ -3355,12 +3553,27 @@
  							 */
  							list_del_init(&queued_req->queue);
  							change_epx_state(epx, S1R72_GD_EP_IDLE);
@@ -332,7 +473,7 @@ Verify ACKs, cache drain, audio gaps and throughput on the unit.
  						}
  					/* FIFO is empty and data remain in queue to be send */
  					} else {
-@@ -3373,18 +3523,22 @@
+@@ -3373,18 +3586,22 @@
  						 * (an isochronous stream: tens of ms, until the
  						 * host re-synced). Arm it again.
  						 */
@@ -361,7 +502,28 @@ Verify ACKs, cache drain, audio gaps and throughput on the unit.
  				}
  				S1R72_EPJOINCPU_CLR(usbc_dev);
  			}
-@@ -3727,23 +3881,35 @@
+@@ -3481,12 +3698,14 @@
+ 		/*
+ 		 * A completion can span the next audio deadline. Check the
+ 		 * bus and let the caller sample the endpoints again before
+-		 * starting a bulk write. Finish the next round even if audio
+-		 * stays pending, so a busy stream cannot starve its peers.
+-		 */
+-		if (epr_int && !finish_round && s1r72_ep_is_iso(epx) &&
+-		    (epx->bEndpointAddress & USB_DIR_IN)) {
+-			usbc_dev->finish_round = true;
++		 * starting a bulk write. Allow one more lock break for
++		 * a stream that yielded at startup. Always bound the
++		 * number of turns a busy audio stream can take first.
++		 */
++		if (epr_int && s1r72_ep_is_iso(epx) &&
++		    (epx->bEndpointAddress & USB_DIR_IN) &&
++		    finish_round < (usbc_dev->mixed_ep ? 2 : 1)) {
++			usbc_dev->finish_round = finish_round + 1;
+ 			break;
+ 		}
+ 		if (epr_int)
+@@ -3727,23 +3946,36 @@
  /* ========================================================================= */
  static int handle_ep_in(S1R72XXX_USBC_EP *ep, S1R72XXX_USBC_REQ *req)
  {
@@ -385,6 +547,7 @@ Verify ACKs, cache drain, audio gaps and throughput on the unit.
 +	bool selected = fifo_remain != S1R72_FIFO_NOT_SELECTED;
 +	unsigned int held;
 +	bool staged;
++	u8 first_iso = 0;
 +	bool wide_refill;
 +	bool drained;
 +	bool audio_refill;
@@ -400,7 +563,37 @@ Verify ACKs, cache drain, audio gaps and throughput on the unit.
  	unsigned short	*fifo_16;		/* fifo pointer for 16 bit access */
  	unsigned char	*fifo_8;		/* fifo pointer for 8 bit access */
  	int		ret_val = S1R72_QUEUE_REMAIN;	/* return value */
-@@ -3812,8 +3978,20 @@
+@@ -3799,9 +4031,27 @@
+ 			rcD_RegSet8(usbc_dev, ep->reg.ep0.EP0Control, S1R72_EP0INxOUT_IN);
+ 			max_packet = S1R72_EP0_MAX_PKT;
+ 		} else {
+-			if (fifo_remain == S1R72_FIFO_NOT_SELECTED)
++			max_packet = ep->wMaxPacketSize;
++			if (!selected && !queued_req->req.actual &&
++			    ep->ep_desc && usb_endpoint_xfer_bulk(ep->ep_desc)) {
++				if (ep->ep_subname == usbc_dev->mixed_ep)
++					usbc_dev->mixed_ep = 0;
++				/* Only a fresh, long queue can absorb the startup cost. */
++				if (!usbc_dev->first_ep && list_empty(&ep->queue) &&
++				    max_packet == S1R72_HS_BLK_MAX_PKT &&
++				    ep->fifo_size >= 2 * max_packet &&
++				    queued_req->req.length >= 2 * S1R72_STREAM_MIN &&
++				    !(queued_req->req.length % S1R72_HS_BLK_MAX_PKT)) {
++					first_iso = atomic_read(&usbc_dev->tight_iso);
++					if (first_iso && first_iso != s1r72_iso_in_mask(usbc_dev))
++						first_iso = 0;
++				}
++			}
++			if (first_iso)
++				rsD_RegWrite16(usbc_dev, ep->reg.epx.EPxJoin,
++					       BIT(8 + ep->ep_subname) | S1R72_JoinCPU_Wr);
++			else if (!selected)
+ 				rcD_RegSet8(usbc_dev, ep->reg.epx.EPxJoin, S1R72_JoinCPU_Wr);
+-			max_packet = ep->wMaxPacketSize;
+ 		}
+ 
+ 		/*
+@@ -3812,8 +4062,21 @@
  		 */
  		/* FIFO data check */
  		max_fifo =epx_max_packet_tbl[ep->ep_subname];
@@ -415,7 +608,8 @@ Verify ACKs, cache drain, audio gaps and throughput on the unit.
 +			cut = S1R72_STREAM_CUT;
 +		held = queued_req->req.actual % S1R72_HS_BLK_MAX_PKT;
 +		staged = queued_req->stream_bulk &&
-+			 (held == S1R72_AHEAD || held == 2 * S1R72_AHEAD);
++			 (held == S1R72_FIRST_CUT || held == S1R72_AHEAD ||
++			  held == 2 * S1R72_AHEAD);
 +		if (fifo_remain != max_fifo &&
 +		    !(audio && queued_req->stream_bulk &&
 +		      (held == cut || staged) &&
@@ -423,7 +617,7 @@ Verify ACKs, cache drain, audio gaps and throughput on the unit.
  			/* wait for coming */
  			dummy = rsD_RegRead16(usbc_dev, rsFIFO_WrRemain);
  			fifo_remain =
-@@ -3823,16 +4001,42 @@
+@@ -3823,16 +4086,42 @@
  
  		/* data length to be written */
  		access_length = queued_req->req.length - queued_req->req.actual;
@@ -476,7 +670,7 @@ Verify ACKs, cache drain, audio gaps and throughput on the unit.
  			if (fifo_remain < max_packet) {
  				access_length = 0;
  			} else {
-@@ -3890,10 +4094,49 @@
+@@ -3890,10 +4179,70 @@
  			 */
  			ep->fifo_addup = FIFO_ADDUP_CLR;
  		}
@@ -492,6 +686,27 @@ Verify ACKs, cache drain, audio gaps and throughput on the unit.
 -			+ queued_req->req.actual);
 +		write_length = prefix + access_length;
 +		fifo_16 = (unsigned short *)(queued_req->req.buf + queued_req->req.actual);
++		/*
++		 * Before the first file ACK, only yield to a live audio
++		 * interrupt. Leave it asserted. The IRQ loop resumes this
++		 * packet from req.actual after releasing the controller.
++		 */
++		if (first_iso && access_length == max_packet &&
++		    fifo_remain == max_fifo && ep->fifo_addup == FIFO_ADDUP_EVEN) {
++			s1r72_bulk_words(usbc_dev, fifo_16, S1R72_FIRST_CUT);
++			fifo_16 += S1R72_FIRST_CUT / 2;
++			length_ct -= S1R72_FIRST_CUT;
++			if ((rcD_RegRead8(usbc_dev, rcD_S1R72_EPrIntStat) & first_iso) &&
++			    check_fifo_cache(usbc_dev) == S1R72_CACHE_REMAIN_OK) {
++				queued_req->req.actual = S1R72_FIRST_CUT;
++				queued_req->stream_bulk = true;
++				usbc_dev->first_ep = ep->ep_subname;
++				usbc_dev->first_iso = first_iso;
++				usbc_dev->mixed_ep = ep->ep_subname;
++				S1R72_EPJOINCPU_CLR(usbc_dev);
++				return ret_val;
++			}
++		}
 +		/*
 +		 * With a full bulk packet the chip cannot transmit until the
 +		 * last word. Leave the preceding ACK asserted until then. If
@@ -529,7 +744,7 @@ Verify ACKs, cache drain, audio gaps and throughput on the unit.
  		while (length_ct > 1) {
  			rsD_RegWrite16(usbc_dev, rsFIFO_Wr, *fifo_16);
  			DEBUG_MSG("%s, data=0x%04x\n", __FUNCTION__, *fifo_16);
-@@ -3917,7 +4160,8 @@
+@@ -3917,7 +4266,8 @@
  		/*
  		 * - 2.1.3.3. wait to flush cache:
  		 */
@@ -539,7 +754,7 @@ Verify ACKs, cache drain, audio gaps and throughput on the unit.
  			s1r72xxx_queue_log(S1R72_DEBUG_REGISTER, rcCacheRemain,
  				rcD_RegRead8(usbc_dev, rcCacheRemain));
  		}
-@@ -3931,6 +4175,8 @@
+@@ -3931,6 +4281,8 @@
  		 *    EnShortPkt and clear ForceNAK.
  		 *  - if write data length is packet length, clear ForceNAK
  		 */
@@ -548,7 +763,7 @@ Verify ACKs, cache drain, audio gaps and throughput on the unit.
  		if (((write_length % max_packet) != 0) 
  			|| (write_length == 0)) {
  			DEBUG_MSG("%s, access_length < max_packet\n", __FUNCTION__);
-@@ -3948,14 +4194,51 @@
+@@ -3948,14 +4300,51 @@
  		} else {
  			if (ep->ep_subname == S1R72_GD_EP0) {
  				clear_ep0_in_force_nak(usbc_dev, ep);
@@ -602,3 +817,14 @@ Verify ACKs, cache drain, audio gaps and throughput on the unit.
  
  		/*
  		 * - 2.1.5. Change state(only EP0):
+@@ -4678,6 +5067,10 @@
+ 	spinlock_dmsg("%s, lock\n", __func__);
+ 	spin_lock(&usbc_dev->lock);
+ 	usbc_dev->completing--;
++	/* Giveback may have queued the next file request on this endpoint. */
++	if (usbc_dev->mixed_ep && ep->ep_subname == usbc_dev->mixed_ep &&
++	    list_empty(&ep->queue))
++		usbc_dev->mixed_ep = 0;
+ 
+ 	DEBUG_MSG("%s, complete\n", __FUNCTION__);
+ }
