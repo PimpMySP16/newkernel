@@ -1,0 +1,83 @@
+Subject: ALSA: rawmidi: skip empty input wakeups
+
+A nonblocking reader that never polls has no wait entry, yet every
+incoming MIDI event takes the wait queue lock. Use wq_has_sleeper()
+after publishing the input, as in the PCM period path. The barrier
+pairs with poll_wait(). Blocking reads check and enqueue under the
+same substream lock. Keep every ready notification for registered
+listeners, including edge-triggered pollers with unread data.
+
+Keep the first event cheap. Short-circuit the no-clock case before
+taking the lock, publish the byte write position once and avoid
+clearing an already zeroed timestamp payload. A short frame following
+a full one still clears its payload. No batching or threshold change.
+
+---
+--- a/sound/core/rawmidi.c
++++ b/sound/core/rawmidi.c
+@@ -1105,7 +1105,9 @@
+ 			frame.length = get_aligned_size(runtime, src_count);
+ 			if (!frame.length)
+ 				break;
+-			memset(frame.data, 0, SNDRV_RAWMIDI_FRAMING_DATA_LENGTH);
++			/* Only a reused frame can contain earlier payload. */
++			if (src_count != orig_count)
++				memset(frame.data, 0, sizeof(frame.data));
+ 		}
+ 		memcpy(frame.data, buffer, frame.length);
+ 		buffer += frame.length;
+@@ -1122,9 +1124,13 @@
+ 
+ static struct timespec64 get_framing_tstamp(struct snd_rawmidi_substream *substream)
+ {
+-	struct timespec64 ts64 = {0, 0};
+-
+-	switch (substream->clock_type) {
++	unsigned int clock_type = READ_ONCE(substream->clock_type);
++	struct timespec64 ts64;
++
++	if (likely(clock_type == SNDRV_RAWMIDI_MODE_CLOCK_NONE))
++		return (struct timespec64){};
++
++	switch (clock_type) {
+ 	case SNDRV_RAWMIDI_MODE_CLOCK_MONOTONIC_RAW:
+ 		ktime_get_raw_ts64(&ts64);
+ 		break;
+@@ -1133,6 +1139,9 @@
+ 		break;
+ 	case SNDRV_RAWMIDI_MODE_CLOCK_REALTIME:
+ 		ktime_get_real_ts64(&ts64);
++		break;
++	default:
++		ts64 = (struct timespec64){};
+ 		break;
+ 	}
+ 	return ts64;
+@@ -1174,9 +1183,10 @@
+ 	} else if (count == 1) {	/* special case, faster code */
+ 		substream->bytes++;
+ 		if (runtime->avail < runtime->buffer_size) {
+-			runtime->buffer[runtime->hw_ptr++] = buffer[0];
+-			if (runtime->hw_ptr == runtime->buffer_size)
+-				runtime->hw_ptr = 0;
++			size_t next = runtime->hw_ptr + 1;
++
++			runtime->buffer[runtime->hw_ptr] = buffer[0];
++			runtime->hw_ptr = next == runtime->buffer_size ? 0 : next;
+ 			runtime->avail++;
+ 			result++;
+ 		} else {
+@@ -1217,8 +1227,11 @@
+ 	if (result > 0) {
+ 		if (runtime->event)
+ 			schedule_work(&runtime->event_work);
+-		else if (__snd_rawmidi_ready(runtime))
+-			wake_up(&runtime->sleep);
++		else if (__snd_rawmidi_ready(runtime)) {
++			/* Pairs with poll_wait() before its readiness check. */
++			if (wq_has_sleeper(&runtime->sleep))
++				wake_up(&runtime->sleep);
++		}
+ 	}
+ 	return result;
+ }
