@@ -19,6 +19,13 @@ reads it again before the next round. Skip diagnostic free-space reads
 on long bulk writes and file-only refills. Keep the cache drain, the
 space check before writing, and the timing of short requests with audio.
 
+Feed the existing audio checkpoints with a loop that keeps the FIFO
+address in a register and sends eight words per iteration. Each word
+is still a separate 16-bit device write. Keep the same word order,
+cache drain, ACK timing and callback path. This cuts ARM work while
+copying bulk data alongside audio. The fixed-cost bus model does not
+measure CPU time between writes.
+
 The model shows faster file-only transfers and fewer missed audio
 packets. File transfers still take longer alongside a busy audio stream.
 Confirm cache, FIFO, power interrupt and ACK behavior on the chip.
@@ -53,7 +60,7 @@ Confirm cache, FIFO, power interrupt and ACK behavior on the chip.
  		s1r72xxx_queue_log(S1R72_DEBUG_IRQ_DEVINT, rcDeviceIntStat,device_int);
  		s1r72xxx_queue_log(S1R72_DEBUG_IRQ_POWINT, rcMainIntStat, powmng_int);
  		DEBUG_MSG("%s, dev_int=0x%02x fpm_int=0x%02x\n",
-@@ -3205,6 +3214,34 @@
+@@ -3205,6 +3214,62 @@
  	return 0;
  }
  
@@ -63,6 +70,34 @@ Confirm cache, FIFO, power interrupt and ACK behavior on the chip.
 + * fit either size of high-speed bulk FIFO.
 + */
 +#define S1R72_BULK_PREFIX 224
++
++/*
++ * Keep the FIFO address in a register and amortize the loop branch.
++ * The external bus still sees one 16-bit write per word, in order.
++ * Only full high-speed packets shared with audio take this path.
++ */
++static inline void s1r72_bulk_words(S1R72XXX_USBC_DEV *dev,
++				     const u16 *src, unsigned int bytes)
++{
++	void __iomem *fifo = dev->base_addr + ARRANGE_ADDR(rsFIFO_Wr);
++
++	while (bytes >= 16) {
++		writew_relaxed(src[0], fifo);
++		writew_relaxed(src[1], fifo);
++		writew_relaxed(src[2], fifo);
++		writew_relaxed(src[3], fifo);
++		writew_relaxed(src[4], fifo);
++		writew_relaxed(src[5], fifo);
++		writew_relaxed(src[6], fifo);
++		writew_relaxed(src[7], fifo);
++		src += 8;
++		bytes -= 16;
++	}
++	while (bytes >= 2) {
++		writew_relaxed(*src++, fifo);
++		bytes -= 2;
++	}
++}
 +
 +static void s1r72_ack_in(S1R72XXX_USBC_EP *ep)
 +{
@@ -88,7 +123,7 @@ Confirm cache, FIFO, power interrupt and ACK behavior on the chip.
  /* Which endpoint is next? The computer asks for an isochronous packet at a fixed time. */
  static unsigned char next_ep_irq(S1R72XXX_USBC_DEV *usbc_dev, unsigned char epr_int)
  {
-@@ -3288,12 +3325,15 @@
+@@ -3288,12 +3353,15 @@
  			s1r72xxx_queue_log(S1R72_DEBUG_IRQ_EP, ep_num, epx_int);
  			DEBUG_MSG("%s, ep in=%d, 0x%04x\n", __FUNCTION__, ep_num, epx_int);
  			if ((epx_int & S1R72_IN_TranACK) == S1R72_IN_TranACK) {
@@ -110,7 +145,7 @@ Confirm cache, FIFO, power interrupt and ACK behavior on the chip.
  				/*
  				 * - 1.2.2. Check data remain in FIFO:
  				 *  - set Join register and read RdRemain.
-@@ -3322,6 +3362,8 @@
+@@ -3322,6 +3390,8 @@
  						if ((queued_req->send_zero == S1R72_SEND_ZERO)
  								&& ((queued_req->req.length
  									% epx->wMaxPacketSize ) == 0)) {
@@ -119,7 +154,7 @@ Confirm cache, FIFO, power interrupt and ACK behavior on the chip.
  							clear_epx_force_nak(usbc_dev, epx);
  							set_ep_enshortpkt(usbc_dev, epx);
  							queued_req->send_zero = S1R72_DONT_SEND_ZERO;
-@@ -3340,7 +3382,9 @@
+@@ -3340,7 +3410,9 @@
  							if (list_empty(&epx->queue) == S1R72_LIST_ISNOT_EMPTY) {
  								change_epx_state(epx, S1R72_GD_EP_DIN);
  								handle_ret = fill_ep_in(epx, NULL,
@@ -130,7 +165,7 @@ Confirm cache, FIFO, power interrupt and ACK behavior on the chip.
  							}
  							request_done(epx, queued_req, 0);
  						}
-@@ -3361,12 +3405,14 @@
+@@ -3361,12 +3433,14 @@
  							change_epx_state(epx, S1R72_GD_EP_DIN);
  						}
  						handle_ret = fill_ep_in(epx, queued_req,
@@ -150,7 +185,7 @@ Confirm cache, FIFO, power interrupt and ACK behavior on the chip.
  				}
  				S1R72_EPJOINCPU_CLR(usbc_dev);
  			}
-@@ -3654,15 +3700,17 @@
+@@ -3654,15 +3728,17 @@
  /* ========================================================================= */
  static int handle_ep_in(S1R72XXX_USBC_EP *ep, S1R72XXX_USBC_REQ *req)
  {
@@ -171,7 +206,7 @@ Confirm cache, FIFO, power interrupt and ACK behavior on the chip.
  {
  	S1R72XXX_USBC_DEV	*usbc_dev;	/* USB hardware informations */
  	S1R72XXX_USBC_REQ	*queued_req;	/* request */
-@@ -3671,6 +3719,7 @@
+@@ -3671,6 +3747,7 @@
  	unsigned int	max_fifo;		/* max fifo size */
  	unsigned int	length_ct = 0;		/* write data length counter */
  	unsigned int	write_length;		/* write data length */
@@ -179,7 +214,7 @@ Confirm cache, FIFO, power interrupt and ACK behavior on the chip.
  	unsigned short	*fifo_16;		/* fifo pointer for 16 bit access */
  	unsigned char	*fifo_8;		/* fifo pointer for 8 bit access */
  	int		ret_val = S1R72_QUEUE_REMAIN;	/* return value */
-@@ -3750,16 +3799,33 @@
+@@ -3750,16 +3827,33 @@
  
  		/* data length to be written */
  		access_length = queued_req->req.length - queued_req->req.actual;
@@ -223,7 +258,7 @@ Confirm cache, FIFO, power interrupt and ACK behavior on the chip.
  			if (fifo_remain < max_packet) {
  				access_length = 0;
  			} else {
-@@ -3818,9 +3884,31 @@
+@@ -3818,9 +3912,30 @@
  			ep->fifo_addup = FIFO_ADDUP_CLR;
  		}
  		length_ct = access_length;
@@ -240,10 +275,7 @@ Confirm cache, FIFO, power interrupt and ACK behavior on the chip.
 +		 */
 +		if (audio) {
 +			if (!prefix) {
-+				unsigned int i;
-+
-+				for (i = 0; i < S1R72_BULK_PREFIX / 2; i++)
-+					rsD_RegWrite16(usbc_dev, rsFIFO_Wr, fifo_16[i]);
++				s1r72_bulk_words(usbc_dev, fifo_16, S1R72_BULK_PREFIX);
 +				fifo_16 += S1R72_BULK_PREFIX / 2;
 +				length_ct -= S1R72_BULK_PREFIX;
 +				if ((rcD_RegRead8(usbc_dev, rcD_S1R72_EPrIntStat) & audio) &&
@@ -254,11 +286,13 @@ Confirm cache, FIFO, power interrupt and ACK behavior on the chip.
 +				}
 +			}
 +			s1r72_ack_in(ep);
++			s1r72_bulk_words(usbc_dev, fifo_16, length_ct);
++			length_ct = 0;
 +		}
  		while (length_ct > 1) {
  			rsD_RegWrite16(usbc_dev, rsFIFO_Wr, *fifo_16);
  			DEBUG_MSG("%s, data=0x%04x\n", __FUNCTION__, *fifo_16);
-@@ -3849,12 +3937,20 @@
+@@ -3849,12 +3964,20 @@
  				rcD_RegRead8(usbc_dev, rcCacheRemain));
  		}
  
