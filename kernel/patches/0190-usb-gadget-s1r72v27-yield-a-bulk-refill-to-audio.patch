@@ -13,8 +13,15 @@ the same packet on the next turn. No buffer pointer or FIFO selection
 survives a completion callback. A new packet can be transmitted only
 after the old ACK has been cleared.
 
-The controller model shows fewer missed audio packets but longer
-concurrent transfers. Confirm cache, FIFO and ACK behavior on the chip.
+During endpoint-only traffic without an isochronous deadline, use the
+power interrupt bit sampled at the start of this round. The handler
+reads it again before the next round. Skip diagnostic free-space reads
+on long bulk writes and file-only refills. Keep the cache drain, the
+space check before writing, and the timing of short requests with audio.
+
+The model shows faster file-only transfers and fewer missed audio
+packets. File transfers still take longer alongside a busy audio stream.
+Confirm cache, FIFO, power interrupt and ACK behavior on the chip.
 
 ---
 --- a/drivers/usb/gadget/udc/s1r72v27_udc.c
@@ -28,7 +35,25 @@ concurrent transfers. Confirm cache, FIFO and ACK behavior on the chip.
  static int handle_ep_out(S1R72XXX_USBC_EP *ep, S1R72XXX_USBC_REQ *req);
  static int change_ep0_state(S1R72XXX_USBC_EP *ep, unsigned char flag);
  static int change_epx_state(S1R72XXX_USBC_EP *ep, unsigned char flag);
-@@ -3205,6 +3205,34 @@
+@@ -2047,7 +2047,16 @@
+ 		 *  - when D_EPIntStat    is set, call usbc_irq_EP().
+ 		 */
+ 		device_int = rcD_RegRead8(usbc_dev, rcDeviceIntStat);
+-		powmng_int = (rcD_RegRead8(usbc_dev, rcMainIntStat) & FinishedPM);
++		/*
++		 * For endpoint-only traffic without an isochronous
++		 * deadline, use the PM bit already sampled this round.
++		 * The next MainIntStat read catches any later change.
++		 * Keep the live sample for streaming and bus events.
++		 */
++		if (device_int == D_EPrIntStat && !s1r72_iso_active(usbc_dev))
++			powmng_int = main_irq & FinishedPM;
++		else
++			powmng_int = rcD_RegRead8(usbc_dev, rcMainIntStat) & FinishedPM;
+ 		s1r72xxx_queue_log(S1R72_DEBUG_IRQ_DEVINT, rcDeviceIntStat,device_int);
+ 		s1r72xxx_queue_log(S1R72_DEBUG_IRQ_POWINT, rcMainIntStat, powmng_int);
+ 		DEBUG_MSG("%s, dev_int=0x%02x fpm_int=0x%02x\n",
+@@ -3205,6 +3214,34 @@
  	return 0;
  }
  
@@ -63,7 +88,7 @@ concurrent transfers. Confirm cache, FIFO and ACK behavior on the chip.
  /* Which endpoint is next? The computer asks for an isochronous packet at a fixed time. */
  static unsigned char next_ep_irq(S1R72XXX_USBC_DEV *usbc_dev, unsigned char epr_int)
  {
-@@ -3288,12 +3316,15 @@
+@@ -3288,12 +3325,15 @@
  			s1r72xxx_queue_log(S1R72_DEBUG_IRQ_EP, ep_num, epx_int);
  			DEBUG_MSG("%s, ep in=%d, 0x%04x\n", __FUNCTION__, ep_num, epx_int);
  			if ((epx_int & S1R72_IN_TranACK) == S1R72_IN_TranACK) {
@@ -85,7 +110,7 @@ concurrent transfers. Confirm cache, FIFO and ACK behavior on the chip.
  				/*
  				 * - 1.2.2. Check data remain in FIFO:
  				 *  - set Join register and read RdRemain.
-@@ -3322,6 +3353,8 @@
+@@ -3322,6 +3362,8 @@
  						if ((queued_req->send_zero == S1R72_SEND_ZERO)
  								&& ((queued_req->req.length
  									% epx->wMaxPacketSize ) == 0)) {
@@ -94,7 +119,7 @@ concurrent transfers. Confirm cache, FIFO and ACK behavior on the chip.
  							clear_epx_force_nak(usbc_dev, epx);
  							set_ep_enshortpkt(usbc_dev, epx);
  							queued_req->send_zero = S1R72_DONT_SEND_ZERO;
-@@ -3340,7 +3373,9 @@
+@@ -3340,7 +3382,9 @@
  							if (list_empty(&epx->queue) == S1R72_LIST_ISNOT_EMPTY) {
  								change_epx_state(epx, S1R72_GD_EP_DIN);
  								handle_ret = fill_ep_in(epx, NULL,
@@ -105,7 +130,7 @@ concurrent transfers. Confirm cache, FIFO and ACK behavior on the chip.
  							}
  							request_done(epx, queued_req, 0);
  						}
-@@ -3361,12 +3396,14 @@
+@@ -3361,12 +3405,14 @@
  							change_epx_state(epx, S1R72_GD_EP_DIN);
  						}
  						handle_ret = fill_ep_in(epx, queued_req,
@@ -125,7 +150,7 @@ concurrent transfers. Confirm cache, FIFO and ACK behavior on the chip.
  				}
  				S1R72_EPJOINCPU_CLR(usbc_dev);
  			}
-@@ -3654,15 +3691,17 @@
+@@ -3654,15 +3700,17 @@
  /* ========================================================================= */
  static int handle_ep_in(S1R72XXX_USBC_EP *ep, S1R72XXX_USBC_REQ *req)
  {
@@ -146,7 +171,7 @@ concurrent transfers. Confirm cache, FIFO and ACK behavior on the chip.
  {
  	S1R72XXX_USBC_DEV	*usbc_dev;	/* USB hardware informations */
  	S1R72XXX_USBC_REQ	*queued_req;	/* request */
-@@ -3671,6 +3710,7 @@
+@@ -3671,6 +3719,7 @@
  	unsigned int	max_fifo;		/* max fifo size */
  	unsigned int	length_ct = 0;		/* write data length counter */
  	unsigned int	write_length;		/* write data length */
@@ -154,7 +179,7 @@ concurrent transfers. Confirm cache, FIFO and ACK behavior on the chip.
  	unsigned short	*fifo_16;		/* fifo pointer for 16 bit access */
  	unsigned char	*fifo_8;		/* fifo pointer for 8 bit access */
  	int		ret_val = S1R72_QUEUE_REMAIN;	/* return value */
-@@ -3750,16 +3790,33 @@
+@@ -3750,16 +3799,33 @@
  
  		/* data length to be written */
  		access_length = queued_req->req.length - queued_req->req.actual;
@@ -198,7 +223,7 @@ concurrent transfers. Confirm cache, FIFO and ACK behavior on the chip.
  			if (fifo_remain < max_packet) {
  				access_length = 0;
  			} else {
-@@ -3818,9 +3875,31 @@
+@@ -3818,9 +3884,31 @@
  			ep->fifo_addup = FIFO_ADDUP_CLR;
  		}
  		length_ct = access_length;
@@ -233,3 +258,30 @@ concurrent transfers. Confirm cache, FIFO and ACK behavior on the chip.
  		while (length_ct > 1) {
  			rsD_RegWrite16(usbc_dev, rsFIFO_Wr, *fifo_16);
  			DEBUG_MSG("%s, data=0x%04x\n", __FUNCTION__, *fifo_16);
+@@ -3849,12 +3937,20 @@
+ 				rcD_RegRead8(usbc_dev, rcCacheRemain));
+ 		}
+ 
+-		/* data size is smaller than FIFO size */
+-		dummy = rsD_RegRead16(usbc_dev, rsFIFO_WrRemain);
+-		fifo_remain =
+-			(unsigned int)rsD_RegRead16(usbc_dev, rsFIFO_WrRemain);
+-		s1r72xxx_queue_log(S1R72_DEBUG_REGISTER, rsFIFO_WrRemain, fifo_remain);
+-		DEBUG_MSG("%s, fifo_remain=%d\n", __FUNCTION__, fifo_remain);
++		/*
++		 * The post-write count is diagnostic. Avoid two more bus
++		 * reads on long bulk writes and storage-only transfers.
++		 * Keep the original timing for short requests during audio.
++		 * The cache drain and next refill's space check still run.
++		 */
++		if (!ep->ep_desc || !usb_endpoint_xfer_bulk(ep->ep_desc) ||
++		    (queued_req->req.length <= max_packet && s1r72_iso_active(usbc_dev))) {
++			dummy = rsD_RegRead16(usbc_dev, rsFIFO_WrRemain);
++			fifo_remain =
++				(unsigned int)rsD_RegRead16(usbc_dev, rsFIFO_WrRemain);
++			s1r72xxx_queue_log(S1R72_DEBUG_REGISTER, rsFIFO_WrRemain, fifo_remain);
++			DEBUG_MSG("%s, fifo_remain=%d\n", __FUNCTION__, fifo_remain);
++		}
+ 		DEBUG_MSG("%s, access_length=%d,max_packet=%d\n",
+ 			__FUNCTION__, access_length, max_packet);
+ 
