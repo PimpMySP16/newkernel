@@ -37,8 +37,17 @@ main interrupt status. Give back a finished file request without
 selecting its empty FIFO when the next write belongs to a later round.
 Keep the pending zero-length packet path unchanged.
 
+On a two-packet FIFO, check pending audio and live room after a
+full write. Stage only the start of the next packet of the same
+request. Cap the two writes at 608 bytes and keep a single full
+packet in flight. Resume at the saved offset or replay a prefix
+if the FIFO was flushed. Skip redundant NAK clears on acknowledged
+full refills of these streams. Leave forced and short writes alone.
+Drop both CPU joins with a single clear word on this path. Write
+zero in the high byte to preserve endpoint mappings.
+
 The controller model shows faster file transfers alongside audio.
-Measure throughput, cache drain and endpoint mapping on the unit.
+Verify ACKs, cache drain, audio gaps and throughput on the unit.
 
 ---
 --- a/drivers/usb/gadget/udc/s1r72xxx_udc.h
@@ -72,12 +81,12 @@ Measure throughput, cache drain and endpoint mapping on the unit.
  
 --- a/drivers/usb/gadget/udc/s1r72v27_udc.c
 +++ b/drivers/usb/gadget/udc/s1r72v27_udc.c
-@@ -283,6 +283,25 @@
+@@ -283,6 +283,31 @@
  	return false;
  }
  
 +/* Caller holds the controller lock. Never keep a request across giveback. */
-+static bool s1r72_streaming_bulk(S1R72XXX_USBC_DEV *dev)
++static bool s1r72_has_stream(S1R72XXX_USBC_DEV *dev, bool two_packets)
 +{
 +	unsigned int i;
 +
@@ -89,16 +98,22 @@ Measure throughput, cache drain and endpoint mapping on the unit.
 +		    !(ep->bEndpointAddress & USB_DIR_IN) || list_empty(&ep->queue))
 +			continue;
 +		req = list_entry(ep->queue.next, S1R72XXX_USBC_REQ, queue);
-+		if (req->stream_bulk)
++		if (req->stream_bulk &&
++		    (!two_packets || ep->fifo_size >= 2 * S1R72_HS_BLK_MAX_PKT))
 +			return true;
 +	}
 +	return false;
 +}
 +
++static bool s1r72_streaming_bulk(S1R72XXX_USBC_DEV *dev)
++{
++	return s1r72_has_stream(dev, false);
++}
++
  static void s1r72_iso_completed(void)
  {
  	ktime_t now = ktime_get();
-@@ -393,7 +412,7 @@
+@@ -393,7 +418,7 @@
  static int handle_ep_in(S1R72XXX_USBC_EP *ep, S1R72XXX_USBC_REQ *req);
  #define S1R72_FIFO_NOT_SELECTED 0xffffffff
  static int fill_ep_in(S1R72XXX_USBC_EP *ep, S1R72XXX_USBC_REQ *req,
@@ -107,7 +122,7 @@ Measure throughput, cache drain and endpoint mapping on the unit.
  static int handle_ep_out(S1R72XXX_USBC_EP *ep, S1R72XXX_USBC_REQ *req);
  static int change_ep0_state(S1R72XXX_USBC_EP *ep, unsigned char flag);
  static int change_epx_state(S1R72XXX_USBC_EP *ep, unsigned char flag);
-@@ -1375,6 +1394,7 @@
+@@ -1375,6 +1400,7 @@
  	_req->status = -EINPROGRESS;
  	_req->actual = 0;
  	req->send_zero = _req->zero;
@@ -115,7 +130,7 @@ Measure throughput, cache drain and endpoint mapping on the unit.
  	DEBUG_MSG("%s, len=0x%d, zero=%d, actual=%d\n",
  		__FUNCTION__, _req->length, _req->zero, _req->actual);
  
-@@ -1973,12 +1993,36 @@
+@@ -1973,12 +1999,37 @@
   *			in case of error, return error code.
   */
  /* ========================================================================= */
@@ -129,6 +144,7 @@ Measure throughput, cache drain and endpoint mapping on the unit.
 + */
 +#define S1R72_STREAM_AUDIO 612
 +#define S1R72_STREAM_CUT 240
++#define S1R72_AHEAD 96
 +#define S1R72_STREAM_WORDS ((S1R72_HS_BLK_MAX_PKT - S1R72_STREAM_CUT) / 2)
 +#define S1R72_STREAM_ROOM_NS (125000 - S1R72_STREAM_WORDS * 260)
 +
@@ -156,7 +172,7 @@ Measure throughput, cache drain and endpoint mapping on the unit.
  
  	if (us > s1r72_irq_max_us)
  		s1r72_irq_max_us = (u32)us;
-@@ -1994,6 +2038,8 @@
+@@ -1994,6 +2045,8 @@
  	unsigned char	irq_ct;			/* loop counter */
  	unsigned char	irq_done = S1R72_IRQ_NONE; /* irq done flag */
  	unsigned char	main_irq = 0;		/* irq flag */
@@ -165,7 +181,7 @@ Measure throughput, cache drain and endpoint mapping on the unit.
  	unsigned long	flags;
  	unsigned char	dummy;
  
-@@ -2017,7 +2063,8 @@
+@@ -2017,7 +2070,8 @@
  	 *  - continue this by loop, until all interrupt source cleared.
  	 */
  	dummy = rcD_RegRead8(usbc_dev, rcMainIntStat);
@@ -175,7 +191,7 @@ Measure throughput, cache drain and endpoint mapping on the unit.
  
  	s1r72xxx_queue_log(S1R72_DEBUG_IRQ_S, rcMainIntStat, main_irq);
  	if (main_irq == S1R72_IRQ_NONE) {
-@@ -2046,8 +2093,19 @@
+@@ -2046,8 +2100,19 @@
  		 *  - when D_EPIntStat    is set, call usbc_irq_EP().
  		 *  - when D_EPIntStat    is set, call usbc_irq_EP().
  		 */
@@ -197,7 +213,7 @@ Measure throughput, cache drain and endpoint mapping on the unit.
  		s1r72xxx_queue_log(S1R72_DEBUG_IRQ_DEVINT, rcDeviceIntStat,device_int);
  		s1r72xxx_queue_log(S1R72_DEBUG_IRQ_POWINT, rcMainIntStat, powmng_int);
  		DEBUG_MSG("%s, dev_int=0x%02x fpm_int=0x%02x\n",
-@@ -2091,8 +2149,8 @@
+@@ -2091,8 +2156,8 @@
  			spinlock_dmsg("%s, unlock_irqrestore\n", __func__);
  			return IRQ_NONE;
  		}
@@ -208,7 +224,7 @@ Measure throughput, cache drain and endpoint mapping on the unit.
  
  		s1r72xxx_queue_log(S1R72_DEBUG_IRQ_DEVINT, rcDeviceIntStat,
  			rcD_RegRead8(usbc_dev, rcDeviceIntStat));
-@@ -3205,6 +3263,64 @@
+@@ -3205,6 +3270,74 @@
  	return 0;
  }
  
@@ -249,6 +265,16 @@ Measure throughput, cache drain and endpoint mapping on the unit.
 +	}
 +}
 +
++/*
++ * ClrAREAnJoin_0 and _1 are write-only, one to clear. A zero high
++ * byte keeps the endpoint mappings while we drop both CPU joins.
++ */
++static void s1r72_release_stream(S1R72XXX_USBC_DEV *dev)
++{
++	rsD_RegWrite16(dev, rcD_S1R72_ClrAllEPnJoin,
++		       S1R72_ClrJoinCPU_Rd | S1R72_ClrJoinCPU_Wr);
++}
++
 +static void s1r72_ack_in(S1R72XXX_USBC_EP *ep)
 +{
 +	S1R72XXX_USBC_DEV *dev = ep->usbc_dev;
@@ -273,7 +299,7 @@ Measure throughput, cache drain and endpoint mapping on the unit.
  /* Which endpoint is next? The computer asks for an isochronous packet at a fixed time. */
  static unsigned char next_ep_irq(S1R72XXX_USBC_DEV *usbc_dev, unsigned char epr_int)
  {
-@@ -3288,20 +3404,54 @@
+@@ -3288,20 +3421,54 @@
  			s1r72xxx_queue_log(S1R72_DEBUG_IRQ_EP, ep_num, epx_int);
  			DEBUG_MSG("%s, ep in=%d, 0x%04x\n", __FUNCTION__, ep_num, epx_int);
  			if ((epx_int & S1R72_IN_TranACK) == S1R72_IN_TranACK) {
@@ -338,7 +364,7 @@ Measure throughput, cache drain and endpoint mapping on the unit.
  				fifo_remain = rsD_RegRead16(usbc_dev, rsFIFO_WrRemain);
  				/* The request can be gone when its interrupt is handled. */
  				if ((fifo_remain > 0)
-@@ -3317,11 +3467,14 @@
+@@ -3317,11 +3484,14 @@
  					queued_req = list_entry(epx->queue.next,
  						S1R72XXX_USBC_REQ, queue);
  					/* transfer completed */
@@ -354,7 +380,7 @@ Measure throughput, cache drain and endpoint mapping on the unit.
  							clear_epx_force_nak(usbc_dev, epx);
  							set_ep_enshortpkt(usbc_dev, epx);
  							queued_req->send_zero = S1R72_DONT_SEND_ZERO;
-@@ -3337,12 +3490,27 @@
+@@ -3337,12 +3507,27 @@
  							 */
  							list_del_init(&queued_req->queue);
  							change_epx_state(epx, S1R72_GD_EP_IDLE);
@@ -384,7 +410,7 @@ Measure throughput, cache drain and endpoint mapping on the unit.
  						}
  					/* FIFO is empty and data remain in queue to be send */
  					} else {
-@@ -3355,18 +3523,22 @@
+@@ -3355,20 +3540,27 @@
  						 * (an isochronous stream: tens of ms, until the
  						 * host re-synced). Arm it again.
  						 */
@@ -411,9 +437,15 @@ Measure throughput, cache drain and endpoint mapping on the unit.
 +					     epx->ep_state == S1R72_GD_EP_REFILL))
 +						epx->ep_state = S1R72_GD_EP_IDLE;
  				}
- 				S1R72_EPJOINCPU_CLR(usbc_dev);
+-				S1R72_EPJOINCPU_CLR(usbc_dev);
++				if (audio && s1r72_has_stream(usbc_dev, true))
++					s1r72_release_stream(usbc_dev);
++				else
++					S1R72_EPJOINCPU_CLR(usbc_dev);
  			}
-@@ -3654,23 +3826,28 @@
+ 			break;
+ 		/*
+@@ -3654,23 +3846,32 @@
  /* ========================================================================= */
  static int handle_ep_in(S1R72XXX_USBC_EP *ep, S1R72XXX_USBC_REQ *req)
  {
@@ -435,6 +467,10 @@ Measure throughput, cache drain and endpoint mapping on the unit.
  	S1R72XXX_USBC_DEV	*usbc_dev;	/* USB hardware informations */
  	S1R72XXX_USBC_REQ	*queued_req;	/* request */
 +	bool selected = fifo_remain != S1R72_FIFO_NOT_SELECTED;
++	unsigned int held;
++	bool staged;
++	bool wide_refill;
++	bool drained;
 +	bool audio_refill;
  	unsigned int	access_length = 0;	/* write or read data length */
  	unsigned int	max_packet;		/* max packet size */
@@ -445,7 +481,7 @@ Measure throughput, cache drain and endpoint mapping on the unit.
  	unsigned short	*fifo_16;		/* fifo pointer for 16 bit access */
  	unsigned char	*fifo_8;		/* fifo pointer for 8 bit access */
  	int		ret_val = S1R72_QUEUE_REMAIN;	/* return value */
-@@ -3739,8 +3916,17 @@
+@@ -3739,8 +3940,20 @@
  		 */
  		/* FIFO data check */
  		max_fifo =epx_max_packet_tbl[ep->ep_subname];
@@ -458,14 +494,17 @@ Measure throughput, cache drain and endpoint mapping on the unit.
 +		if (queued_req->stream_bulk &&
 +		    queued_req->req.actual >= 2 * max_packet)
 +			cut = S1R72_STREAM_CUT;
++		held = queued_req->req.actual % S1R72_HS_BLK_MAX_PKT;
++		staged = queued_req->stream_bulk &&
++			 (held == S1R72_AHEAD || held == 2 * S1R72_AHEAD);
 +		if (fifo_remain != max_fifo &&
 +		    !(audio && queued_req->stream_bulk &&
-+		      queued_req->req.actual % S1R72_HS_BLK_MAX_PKT == cut &&
-+		      fifo_remain + cut == max_fifo)) {
++		      (held == cut || staged) &&
++		      fifo_remain + held == max_fifo)) {
  			/* wait for coming */
  			dummy = rsD_RegRead16(usbc_dev, rsFIFO_WrRemain);
  			fifo_remain =
-@@ -3750,16 +3936,33 @@
+@@ -3750,16 +3963,33 @@
  
  		/* data length to be written */
  		access_length = queued_req->req.length - queued_req->req.actual;
@@ -484,9 +523,9 @@ Measure throughput, cache drain and endpoint mapping on the unit.
 +			 * it even if the isochronous endpoint has since stopped.
 +			 */
 +			if (max_packet == S1R72_HS_BLK_MAX_PKT &&
-+			    queued_req->req.actual % S1R72_HS_BLK_MAX_PKT == cut &&
-+			    access_length >= S1R72_HS_BLK_MAX_PKT - cut) {
-+				prefix = cut;
++			    (held == cut || staged) &&
++			    access_length >= S1R72_HS_BLK_MAX_PKT - held) {
++				prefix = held;
 +				if (fifo_remain == max_fifo) {
 +					/* A flush discarded the unsent bytes. */
 +					queued_req->req.actual -= prefix;
@@ -509,7 +548,7 @@ Measure throughput, cache drain and endpoint mapping on the unit.
  			if (fifo_remain < max_packet) {
  				access_length = 0;
  			} else {
-@@ -3817,10 +4020,44 @@
+@@ -3817,10 +4047,44 @@
  			 */
  			ep->fifo_addup = FIFO_ADDUP_CLR;
  		}
@@ -532,16 +571,16 @@ Measure throughput, cache drain and endpoint mapping on the unit.
 +		 * in this FIFO. The next round continues from req.actual.
 +		 */
 +		if (audio) {
-+			if (!prefix) {
++			if (prefix < cut) {
 +				/* A single sampled endpoint must match the whole audio mask. */
 +				if (queued_req->req.actual < 2 * max_packet &&
 +				    queued_req->req.length >= S1R72_STREAM_MIN &&
 +				    !(queued_req->req.length % S1R72_HS_BLK_MAX_PKT))
 +					queued_req->stream_bulk = usbc_dev->stream_iso == audio;
 +
-+				s1r72_bulk_words(usbc_dev, fifo_16, cut);
-+				fifo_16 += cut / 2;
-+				length_ct -= cut;
++				s1r72_bulk_words(usbc_dev, fifo_16, cut - prefix);
++				fifo_16 += (cut - prefix) / 2;
++				length_ct -= cut - prefix;
 +				if ((rcD_RegRead8(usbc_dev, rcD_S1R72_EPrIntStat) & audio) &&
 +				    check_fifo_cache(usbc_dev) == S1R72_CACHE_REMAIN_OK) {
 +					queued_req->req.actual += access_length - length_ct;
@@ -557,7 +596,14 @@ Measure throughput, cache drain and endpoint mapping on the unit.
  		while (length_ct > 1) {
  			rsD_RegWrite16(usbc_dev, rsFIFO_Wr, *fifo_16);
  			DEBUG_MSG("%s, data=0x%04x\n", __FUNCTION__, *fifo_16);
-@@ -3849,12 +4086,21 @@
+@@ -3844,17 +4108,27 @@
+ 		/*
+ 		 * - 2.1.3.3. wait to flush cache:
+ 		 */
+-		if (check_fifo_cache(usbc_dev) == S1R72_CACHE_REMAIN_NG) {
++		drained = check_fifo_cache(usbc_dev) == S1R72_CACHE_REMAIN_OK;
++		if (!drained) {
+ 			s1r72xxx_queue_log(S1R72_DEBUG_REGISTER, rcCacheRemain,
  				rcD_RegRead8(usbc_dev, rcCacheRemain));
  		}
  
@@ -585,9 +631,62 @@ Measure throughput, cache drain and endpoint mapping on the unit.
  		DEBUG_MSG("%s, access_length=%d,max_packet=%d\n",
  			__FUNCTION__, access_length, max_packet);
  
-@@ -3888,7 +4134,8 @@
+@@ -3864,6 +4138,8 @@
+ 		 *    EnShortPkt and clear ForceNAK.
+ 		 *  - if write data length is packet length, clear ForceNAK
+ 		 */
++		wide_refill = audio && selected && req && queued_req->stream_bulk &&
++			      max_fifo >= 2 * max_packet;
+ 		if (((write_length % max_packet) != 0) 
+ 			|| (write_length == 0)) {
+ 			DEBUG_MSG("%s, access_length < max_packet\n", __FUNCTION__);
+@@ -3881,14 +4157,51 @@
+ 		} else {
+ 			if (ep->ep_subname == S1R72_GD_EP0) {
+ 				clear_ep0_in_force_nak(usbc_dev, ep);
+-			} else {
++			} else if (!wide_refill &&
++				   !(audio_refill && s1r72_has_stream(usbc_dev, true))) {
++				/*
++				 * An acknowledged full IN packet on these streams has
++				 * NAK clear. AutoForceNAK is disabled. Queue startup,
++				 * dequeue under forced NAK and short writes still go
++				 * through the ordinary control path.
++				 */
+ 				clear_epx_force_nak(usbc_dev, ep);
+ 			}
+ 		}
  		queued_req->req.actual += access_length;
  
++		/*
++		 * A two-packet FIFO can accept the next prefix while the
++		 * host takes the full packet. Never queue a second complete
++		 * packet as its ACK could coalesce with the first. Check
++		 * audio and the live space count again after cache drain.
++		 * Stay within this request. The full packet supplies the
++		 * next ACK, even if it arrived during the prefix write.
++		 */
++		if (wide_refill && drained &&
++		    queued_req->req.actual >= 2 * max_packet &&
++		    queued_req->req.length - queued_req->req.actual >= max_packet &&
++		    !(rcD_RegRead8(usbc_dev, rcD_S1R72_EPrIntStat) & audio)) {
++			/* Limit both writes together to 608 bytes, below the
++			 * 612-byte audio packet. Prefixes grow from 96 to
++			 * 192 and then stop at the usual audio checkpoint.
++			 */
++			unsigned int ahead = min((unsigned int)S1R72_STREAM_CUT,
++						 max_packet + S1R72_AHEAD - access_length);
++
++			if (rsD_RegRead16(usbc_dev, rsFIFO_WrRemain) >= ahead) {
++				fifo_16 = queued_req->req.buf + queued_req->req.actual;
++				s1r72_bulk_words(usbc_dev, fifo_16, ahead);
++				queued_req->req.actual += ahead;
++				if (check_fifo_cache(usbc_dev) == S1R72_CACHE_REMAIN_NG)
++					s1r72xxx_queue_log(S1R72_DEBUG_REGISTER, rcCacheRemain,
++						rcD_RegRead8(usbc_dev, rcCacheRemain));
++			}
++		}
++
  		/* clear Join */
 -		S1R72_EPJOINCPU_CLR(usbc_dev);
 +		if (!audio_refill && !(selected && audio && req && queued_req->stream_bulk))
@@ -595,3 +694,15 @@ Measure throughput, cache drain and endpoint mapping on the unit.
  
  		/*
  		 * - 2.1.5. Change state(only EP0):
+@@ -4603,7 +4916,10 @@
+ 	 * Another CPU can select its endpoint's FIFO while the lock is free, and the
+ 	 * chip allows one at a time. The caller selects its own again when it needs it.
+ 	 */
+-	S1R72_EPJOINCPU_CLR(usbc_dev);
++	if (!status && s1r72_ep_is_iso(ep) && s1r72_has_stream(usbc_dev, true))
++		s1r72_release_stream(usbc_dev);
++	else
++		S1R72_EPJOINCPU_CLR(usbc_dev);
+ 	usbc_dev->completing++;
+ 	spin_unlock(&usbc_dev->lock);
+ 	spinlock_dmsg("%s (%s, %d), unlock\n", __func__, ep->ep.name, status);
