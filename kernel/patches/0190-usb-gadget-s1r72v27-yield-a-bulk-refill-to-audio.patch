@@ -11,6 +11,13 @@ packet for a prefix and use the request's byte count to resume. Rewind
 an unsent prefix if a flush has emptied the FIFO. Each checkpoint makes
 progress even with continuous audio.
 
+Feed the existing audio checkpoints with a loop that keeps the FIFO
+address in a register and sends eight words per iteration. Each word
+is still a separate 16-bit device write. Keep the same word order,
+cache drain, ACK timing and callback path. This cuts ARM work while
+copying bulk data alongside audio. The fixed-cost bus model does not
+measure CPU time between writes.
+
 The model shows fewer audio misses. Concurrent transfers still compete
 for the same external bus. Verify ACK, cache and FIFO behaviour on the
 controller.
@@ -27,7 +34,7 @@ controller.
  static int handle_ep_out(S1R72XXX_USBC_EP *ep, S1R72XXX_USBC_REQ *req);
  static int change_ep0_state(S1R72XXX_USBC_EP *ep, unsigned char flag);
  static int change_epx_state(S1R72XXX_USBC_EP *ep, unsigned char flag);
-@@ -3220,6 +3220,37 @@
+@@ -3220,6 +3220,65 @@
  	return 0;
  }
  
@@ -40,6 +47,34 @@ controller.
 +#define S1R72_BULK_PREFIX 224
 +#define S1R72_SINGLE_FIRST 128
 +#define S1R72_SINGLE_LAST 256
++
++/*
++ * Keep the FIFO address in a register and amortize the loop branch.
++ * The external bus still sees one 16-bit write per word, in order.
++ * Only full high-speed packets shared with audio take this path.
++ */
++static inline void s1r72_bulk_words(S1R72XXX_USBC_DEV *dev,
++				     const u16 *src, unsigned int bytes)
++{
++	void __iomem *fifo = dev->base_addr + ARRANGE_ADDR(rsFIFO_Wr);
++
++	while (bytes >= 16) {
++		writew_relaxed(src[0], fifo);
++		writew_relaxed(src[1], fifo);
++		writew_relaxed(src[2], fifo);
++		writew_relaxed(src[3], fifo);
++		writew_relaxed(src[4], fifo);
++		writew_relaxed(src[5], fifo);
++		writew_relaxed(src[6], fifo);
++		writew_relaxed(src[7], fifo);
++		src += 8;
++		bytes -= 16;
++	}
++	while (bytes >= 2) {
++		writew_relaxed(*src++, fifo);
++		bytes -= 2;
++	}
++}
 +
 +static void s1r72_ack_in(S1R72XXX_USBC_EP *ep)
 +{
@@ -65,7 +100,7 @@ controller.
  /* Which endpoint is next? The computer asks for an isochronous packet at a fixed time. */
  static unsigned char next_ep_irq(S1R72XXX_USBC_DEV *usbc_dev, unsigned char epr_int)
  {
-@@ -3303,11 +3334,15 @@
+@@ -3303,11 +3362,15 @@
  			s1r72xxx_queue_log(S1R72_DEBUG_IRQ_EP, ep_num, epx_int);
  			DEBUG_MSG("%s, ep in=%d, 0x%04x\n", __FUNCTION__, ep_num, epx_int);
  			if ((epx_int & S1R72_IN_TranACK) == S1R72_IN_TranACK) {
@@ -86,7 +121,7 @@ controller.
  				/* Its request is gone. start_queued() sends the next. */
  				if (epx->stale_fifo)
  					break;
-@@ -3340,6 +3375,8 @@
+@@ -3340,6 +3403,8 @@
  						if ((queued_req->send_zero == S1R72_SEND_ZERO)
  								&& ((queued_req->req.length
  									% epx->wMaxPacketSize ) == 0)) {
@@ -95,7 +130,7 @@ controller.
  							clear_epx_force_nak(usbc_dev, epx);
  							set_ep_enshortpkt(usbc_dev, epx);
  							queued_req->send_zero = S1R72_DONT_SEND_ZERO;
-@@ -3358,7 +3395,9 @@
+@@ -3358,7 +3423,9 @@
  							if (list_empty(&epx->queue) == S1R72_LIST_ISNOT_EMPTY) {
  								change_epx_state(epx, S1R72_GD_EP_DIN);
  								handle_ret = fill_ep_in(epx, NULL,
@@ -106,7 +141,7 @@ controller.
  							}
  							request_done(epx, queued_req, 0);
  						}
-@@ -3379,12 +3418,14 @@
+@@ -3379,12 +3446,14 @@
  							change_epx_state(epx, S1R72_GD_EP_DIN);
  						}
  						handle_ret = fill_ep_in(epx, queued_req,
@@ -126,7 +161,7 @@ controller.
  				}
  				S1R72_EPJOINCPU_CLR(usbc_dev);
  			}
-@@ -3727,15 +3768,17 @@
+@@ -3727,15 +3796,17 @@
  /* ========================================================================= */
  static int handle_ep_in(S1R72XXX_USBC_EP *ep, S1R72XXX_USBC_REQ *req)
  {
@@ -147,7 +182,7 @@ controller.
  {
  	S1R72XXX_USBC_DEV	*usbc_dev;	/* USB hardware informations */
  	S1R72XXX_USBC_REQ	*queued_req;	/* request */
-@@ -3744,6 +3787,9 @@
+@@ -3744,6 +3815,9 @@
  	unsigned int	max_fifo;		/* max fifo size */
  	unsigned int	length_ct = 0;		/* write data length counter */
  	unsigned int	write_length;		/* write data length */
@@ -157,7 +192,7 @@ controller.
  	unsigned short	*fifo_16;		/* fifo pointer for 16 bit access */
  	unsigned char	*fifo_8;		/* fifo pointer for 8 bit access */
  	int		ret_val = S1R72_QUEUE_REMAIN;	/* return value */
-@@ -3823,16 +3869,41 @@
+@@ -3823,16 +3897,41 @@
  
  		/* data length to be written */
  		access_length = queued_req->req.length - queued_req->req.actual;
@@ -209,7 +244,7 @@ controller.
  			if (fifo_remain < max_packet) {
  				access_length = 0;
  			} else {
-@@ -3891,9 +3962,35 @@
+@@ -3891,9 +3990,35 @@
  			ep->fifo_addup = FIFO_ADDUP_CLR;
  		}
  		length_ct = access_length;
@@ -229,10 +264,8 @@ controller.
 +			while (prefix < last) {
 +				unsigned int target = prefix ? last : first;
 +				unsigned int count = target - prefix;
-+				unsigned int i;
 +
-+				for (i = 0; i < count / 2; i++)
-+					rsD_RegWrite16(usbc_dev, rsFIFO_Wr, fifo_16[i]);
++				s1r72_bulk_words(usbc_dev, fifo_16, count);
 +				prefix = target;
 +				fifo_16 += count / 2;
 +				length_ct -= count;
@@ -244,6 +277,8 @@ controller.
 +				}
 +			}
 +			s1r72_ack_in(ep);
++			s1r72_bulk_words(usbc_dev, fifo_16, length_ct);
++			length_ct = 0;
 +		}
  		while (length_ct > 1) {
  			rsD_RegWrite16(usbc_dev, rsFIFO_Wr, *fifo_16);
