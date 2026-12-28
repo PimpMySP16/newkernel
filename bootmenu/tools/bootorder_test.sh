@@ -64,13 +64,13 @@ logs() { grep -q "$1" "$F/bootmenu.log" 2>/dev/null; }
 
 # 1. no eMMC install: the stick session, as today
 fresh; plug; settle 10
-check "no eMMC install: returns to udev at once" '[ $RET -le 1 ]'
+check "no eMMC install: returns to udev at once" "[ $RET -le 1 ]"
 check "no eMMC install: the stick session" '[ "$(started)" = "$F" ] && logs "no eMMC install: stick session"'
 check "no eMMC install: the stick's files in the session stage, the waiter's copy gone" '[ -f $S/bin/ember16boot ] && [ "$(cat $S/usb.path)" = "$F" ] && [ ! -d $T/bootmenu.stick ]'
 
 # 2. eMMC install, bootfail 0: the stick steps aside, the hook's session runs
 fresh; install_emmc 0; stock; emmc_session 3; plug
-check "eMMC install: returns to udev at once" '[ $RET -le 1 ]'
+check "eMMC install: returns to udev at once" "[ $RET -le 1 ]"
 ( sleep 1; ln -sf /dev/subucom_spi0 "$P/701/fd/9" ) &
 settle 20
 check "eMMC install: the step-aside line" 'logs "eMMC install (bootfail 0): eMMC first, stick session not started"'
@@ -100,7 +100,7 @@ check "bootfail 3 after stock, the hook ran: the stick steps aside" '[ "$(starte
 # 4. eMMC install but the hook never comes (old or broken eMMC image): the stick after the bound
 fresh; install_emmc 1; stock; t0=$(date +%s); plug; settle 25; t=$(( $(date +%s) - t0 ))
 check "hook never comes: the stick session after the bound" '[ "$(started)" = "$F" ] && logs "starting the stick session after all"'
-check "hook never comes: not before panel wait + grace (3 + 2 s)" '[ $t -ge 5 ]'
+check "hook never comes: not before panel wait + grace (3 + 2 s)" "[ $t -ge 5 ]"
 fresh; install_emmc 0; stock; ( sleep 1; ln -sf /dev/subucom_spi0 "$P/701/fd/9" ) & plug; settle 20
 check "panel opens, no session within the grace: the stick" '[ "$(started)" = "$F" ]'
 
@@ -139,8 +139,9 @@ fresh; install_emmc 0; stock; plug; sleep 1; rm -rf "$F"; settle 25
 check "stick pulled during the wait: no session" '[ -z "$(started)" ]'
 
 # 12. an eMMC install on a unit without the hook (INSTALLED, ONE STEP LEFT): no eMMC session can come -> no wait
+within_ten_seconds() { [ "$t" -le 10 ]; }
 fresh; install_emmc; echo './EP085_Main_R' > "$W/apl_start"; t0=$(date +%s); plug; settle 25; t=$(( $(date +%s) - t0 ))
-check "no hook in the start script: the stick session at once" '[ "$(started)" = "$F" ] && logs "start script does not start it: stick session" && [ $t -le 10 ]'
+check "no hook in the start script: the stick session at once" '[ "$(started)" = "$F" ] && logs "start script does not start it: stick session" && within_ten_seconds'
 fresh; install_emmc; rm -f "$W/apl_start"; stock panel; emmc_session 1; plug; settle 20
 check "no start script there: eMMC first, as before" '[ "$(started)" = emmc ] && logs "eMMC first"'
 
