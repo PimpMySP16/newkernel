@@ -71,6 +71,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 - MIDI input now checks for the end of the buffer without a software division on each message (patch `0195`).
+- MIDI output checks how many bytes are queued before copying them. A single clock byte uses the short path even when the USB driver asks for a whole packet (patch `0200`).
 - Sending USB MIDI visits only active cables and reads up to 16 queued bytes at once. A lone clock byte still goes out immediately. MIDI output also avoids a division on each byte (patches `0193`, `0194`).
 - USB MIDI output looks up the packet format once per group of queued bytes, keeping the same standard and Midiman formats (patch `0201`).
 - USB MIDI is sent as soon as a program writes it, to a USB device as well as to a computer on the USB-B port. Until now it waited for a kernel worker on the same processor. A byte that is written while the transfer before ends no longer stays behind until the next write. A program that closes the port after the device was unplugged no longer waits 10 seconds for bytes that were left (patch `0172`). `tests/usb-midi-send.py` runs the code of both drivers. Not run on a unit.

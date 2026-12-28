@@ -155,6 +155,7 @@
 0192-alsa-rawmidi-wake-draining-outputs-on-disconnect.patch
 0193-alsa-rawmidi-avoid-division-on-every-output-byte.patch
 0195-alsa-rawmidi-wrap-input-pointers-at-the-ring-boundary.patch
+0200-alsa-rawmidi-bound-output-peek-before-copying.patch
 0167-alsa-serial-generic-send-the-last-bytes-before-close.patch
 0168-alsa-serial-generic-drop-bytes-that-no-program-listens-to.patch
 0169-serdev-serve-the-port-with-a-real-time-thread.patch
