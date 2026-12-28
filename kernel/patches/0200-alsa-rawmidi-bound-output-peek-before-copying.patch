@@ -1,0 +1,89 @@
+Subject: ALSA: rawmidi: limit output peeks before choosing the copy path
+
+A USB MIDI driver asks for as many bytes as will fit in the next
+packet. With a single clock byte queued it still requests up to 16
+bytes. The general copy then calls memcpy for one byte and checks
+the remaining space again.
+
+Limit the request to queued data under the existing stream lock.
+Use the byte copy when a short read yields one aligned byte. Keep
+explicit one-byte requests unchanged and honor alignment on both
+sides of a ring wrap.
+
+---
+--- a/sound/core/rawmidi.c
++++ b/sound/core/rawmidi.c
+@@ -1365,7 +1365,7 @@
+ static int __snd_rawmidi_transmit_peek(struct snd_rawmidi_substream *substream,
+ 				       unsigned char *buffer, int count)
+ {
+-	int result, count1;
++	int count1, queued;
+ 	struct snd_rawmidi_runtime *runtime = substream->runtime;
+ 
+ 	if (runtime->buffer == NULL) {
+@@ -1373,38 +1373,33 @@
+ 			  "snd_rawmidi_transmit_peek: output is not active!!!\n");
+ 		return -EINVAL;
+ 	}
+-	result = 0;
+-	if (runtime->avail >= runtime->buffer_size) {
+-		/* warning: lowlevel layer MUST trigger down the hardware */
+-		goto __skip;
+-	}
+-	if (count == 1) {	/* special case, faster code */
++	if (runtime->avail >= runtime->buffer_size)
++		return 0;
++
++	/*
++	 * A USB port may request a whole packet for one queued byte.
++	 * Bound both copies together before choosing the one-byte path.
++	 * A short read must still respect the stream's alignment.
++	 */
++	queued = runtime->buffer_size - runtime->avail;
++	if (count > queued)
++		count = get_aligned_size(runtime, queued);
++	if (count == 1) {
+ 		*buffer = runtime->buffer[runtime->hw_ptr];
+-		result++;
+-	} else {
+-		count1 = runtime->buffer_size - runtime->hw_ptr;
+-		if (count1 > count)
+-			count1 = count;
+-		if (count1 > (int)(runtime->buffer_size - runtime->avail))
+-			count1 = runtime->buffer_size - runtime->avail;
+-		count1 = get_aligned_size(runtime, count1);
+-		if (!count1)
+-			goto __skip;
+-		memcpy(buffer, runtime->buffer + runtime->hw_ptr, count1);
+-		count -= count1;
+-		result += count1;
+-		if (count > 0) {
+-			if (count > (int)(runtime->buffer_size - runtime->avail - count1))
+-				count = runtime->buffer_size - runtime->avail - count1;
+-			count = get_aligned_size(runtime, count);
+-			if (!count)
+-				goto __skip;
+-			memcpy(buffer + count1, runtime->buffer, count);
+-			result += count;
+-		}
+-	}
+-      __skip:
+-	return result;
++		return 1;
++	}
++
++	count1 = runtime->buffer_size - runtime->hw_ptr;
++	if (count1 > count)
++		count1 = count;
++	count1 = get_aligned_size(runtime, count1);
++	if (count1 <= 0)
++		return 0;
++	memcpy(buffer, runtime->buffer + runtime->hw_ptr, count1);
++	count = get_aligned_size(runtime, count - count1);
++	if (count)
++		memcpy(buffer + count1, runtime->buffer, count);
++	return count1 + count;
+ }
+ 
+ /**
