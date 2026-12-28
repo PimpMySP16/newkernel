@@ -1,0 +1,54 @@
+Subject: ALSA: rawmidi: wrap input pointers at the ring boundary
+
+Receiving a MIDI byte and reading it back each call a software division
+helper on Cortex-A9 while holding the substream lock with IRQs disabled.
+
+A byte can only reach the end of the buffer. Both bulk copies stop at
+the end before continuing at offset zero. Timestamped input advances
+in 32-byte frames, and the buffer size and write offset are checked
+for that alignment. Reset each pointer when it reaches the end.
+This works for non-power-of-two rings too.
+
+---
+--- a/sound/core/rawmidi.c
++++ b/sound/core/rawmidi.c
+@@ -1114,7 +1114,8 @@
+ 		*dest_ptr = frame;
+ 		runtime->avail += frame_size;
+ 		runtime->hw_ptr += frame_size;
+-		runtime->hw_ptr %= runtime->buffer_size;
++		if (runtime->hw_ptr == runtime->buffer_size)
++			runtime->hw_ptr = 0;
+ 	}
+ 	return orig_count - src_count;
+ }
+@@ -1174,7 +1175,8 @@
+ 		substream->bytes++;
+ 		if (runtime->avail < runtime->buffer_size) {
+ 			runtime->buffer[runtime->hw_ptr++] = buffer[0];
+-			runtime->hw_ptr %= runtime->buffer_size;
++			if (runtime->hw_ptr == runtime->buffer_size)
++				runtime->hw_ptr = 0;
+ 			runtime->avail++;
+ 			result++;
+ 		} else {
+@@ -1192,7 +1194,8 @@
+ 			return result;
+ 		memcpy(runtime->buffer + runtime->hw_ptr, buffer, count1);
+ 		runtime->hw_ptr += count1;
+-		runtime->hw_ptr %= runtime->buffer_size;
++		if (runtime->hw_ptr == runtime->buffer_size)
++			runtime->hw_ptr = 0;
+ 		runtime->avail += count1;
+ 		count -= count1;
+ 		result += count1;
+@@ -1243,7 +1246,8 @@
+ 		/* update runtime->appl_ptr before unlocking for userbuf */
+ 		appl_ptr = runtime->appl_ptr;
+ 		runtime->appl_ptr += count1;
+-		runtime->appl_ptr %= runtime->buffer_size;
++		if (runtime->appl_ptr == runtime->buffer_size)
++			runtime->appl_ptr = 0;
+ 		runtime->avail -= count1;
+ 
+ 		if (kernelbuf)

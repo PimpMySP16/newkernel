@@ -9,11 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 - DJS-1000 exit codes, supported firmware and the checks that need a unit (`docs/01-bringup/DJS1000-DIAGNOSTIC.md`).
-- A second DJS-1000 device tree enables the screen, the touch strip, audio, Ethernet, USB and DIN MIDI.
+- A second DJS-1000 device tree enables the screen, the GPU, the touch strip, audio, Ethernet, USB, DIN MIDI and internal storage.
 - A library that draws with the 2D core without OpenGL, and a program that dims, warms or greys the whole screen (`userspace/`). Not run on a unit.
 - `launch-kernel.sh --app ID` starts an app on Linux 6.12 on either unit. The DJS-1000 starts apps the way the SP-16 does, with the second device tree.
+- Apps on either unit find the internal storage at `/mnt/emmc`, as on the stock kernel, also when they start from a stick.
 - App starts on either unit no longer show the loader's colour bands, and keep the display running until the first picture. An app can add a `splash.bmp` to show while it loads. `launch-kernel.sh --bands` brings the bands back.
-- A guided hardware check app for Linux 6.12 (`bootmenu-app/hw-check/`). It tests the unit's screen, controls, audio, MIDI, network and USB, and saves the results on the stick. `args=` in its `app.ini` picks the tests to run.
+- A guided hardware check app for Linux 6.12 (`bootmenu-app/hw-check/`). It tests the unit's screen, controls, audio, MIDI, network, USB and internal storage, and saves the results on the stick. `args=` in its `app.ini` picks the tests to run.
 - The build makes two DJS-1000 kernel images beside the SP-16 one from the same kernel. The release bundle still holds only the SP-16 image.
 - The SP-16 and DJS-1000 kernels have IP multicast, as the stock kernels do.
 - The DJS-1000 diagnostic tree leaves the GPU and VPU power domain unmanaged. The diagnostic checks usable RAM and timer interrupts on four cores. On a unit, it uses muted panel lamps to show the Stage 3 result.
@@ -69,6 +70,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Keep the boot picture until the init draws (opt-in, `kernel/patches/0090`-`0092`, `initramfs/`):** with `imx_ipu_v3.boot_display_hold_ms=N` on the command line, the display the previous kernel left running stays on until the init's first frame (or N ms). `sp16-splash --release` and `sp16-app-init.sh` end the hold. Default 0: nothing changes. On an SP-16 (2026-12-20, min config, on the main of that day) there was no black gap and the init's splash was on at 0.68 s instead of 1.85 s; a short colour flash and a backlight jump remained.
 
 ### Changed
+- MIDI input now checks for the end of the buffer without a software division on each message (patch `0195`).
+- Sending USB MIDI visits only active cables and reads up to 16 queued bytes at once. A lone clock byte still goes out immediately. MIDI output also avoids a division on each byte (patches `0193`, `0194`).
 - USB MIDI is sent as soon as a program writes it, to a USB device as well as to a computer on the USB-B port. Until now it waited for a kernel worker on the same processor. A byte that is written while the transfer before ends no longer stays behind until the next write. A program that closes the port after the device was unplugged no longer waits 10 seconds for bytes that were left (patch `0172`). `tests/usb-midi-send.py` runs the code of both drivers. Not run on a unit.
 - During continuous USB-B traffic, the driver checks for a cable disconnect or bus reset after at most six endpoint events (patch `0185`). The earlier loop could keep finding new packets and delay the disconnect indefinitely in the controller model.
 - The kernel no longer crashes if the computer resets USB-B in the moment when a program collects data that already waited in the chip (patch `0180`). MIDI and audio over USB-B don't collect data that way. An endpoint that is switched off while its data is given back also stays off now. Not run on a unit yet.
@@ -77,6 +80,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - A new picture reaches the display, and a GPU job reaches the GPU, from a real-time thread instead of an ordinary worker (patches `0170` and `0171`). On a busy processor the worker waited its turn for up to several milliseconds. The picture then came a frame late, or the GPU had nothing to do. The threads come after sound and the interrupt threads and stay off CPU 3. In QEMU, with a virtual display and three busy programs on one CPU, 0 of 400 pictures came late instead of 61 (`tests/qemu-flip-load.py`). Not run on a unit.
 - The display takes one interrupt for each new picture. Until now the end-of-frame interrupt stayed on for five seconds after every picture, 60 times a second. The interrupt goes off at once when nobody waits. The frame counter now also counts the frames of a longer rest, and its time stamps no longer include the delay of the interrupt's thread (patch `0164`). `tests/ipu-planes.py` runs the driver's code against a model of the controller. Not run on a unit.
 - A MIDI port no longer sends wrong bytes when a program writes while the port is still sending (patch `0166`). `tests/rawmidi-write.py` runs the kernel's code against a driver that takes data at the worst moment.
+- Unplugging a USB MIDI device while a program closes its output wakes the waiting program. Previously the close could stall for ten seconds (patch `0192`).
 - The DIN MIDI port drops bytes that come in while no program listens (patch `0168`). Before, if the output was still open, they arrived with the first byte after the next open. The driver also no longer uses a NULL pointer when a byte comes in while a program opens or closes the port.
 - The DIN MIDI port waits until its last bytes are sent before it closes, unless the program is killed (patch `0167`). Before, it discarded what the UART had not sent yet, so a last "all notes off" could be lost. `tests/qemu-midi-close.py` checks it in QEMU.
 - The display's interrupt reads one register of the chip instead of 18 before it knows what has come. Other interrupts wait less for it (patch `0182`). Checked on the host model and with the real driver on a simulated display controller, not on a unit.

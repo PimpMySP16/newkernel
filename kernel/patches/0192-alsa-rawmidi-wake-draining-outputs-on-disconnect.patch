@@ -1,0 +1,59 @@
+Subject: ALSA: rawmidi: wake a draining close before waiting for open_mutex
+
+Closing the last output handle drains the ring with open_mutex held.
+If a USB MIDI device goes away with bytes still queued, card disconnect
+waits for that mutex before waking the stream. The USB driver's discard
+runs even later. Close then stalls until the ten-second timeout.
+
+Wake output drains under the substream lock before taking open_mutex.
+Include card shutdown in the wait condition so a disconnect just before
+the wait is also observed. Report ENODEV if data remains. Keep the
+normal driver drain and stop callbacks, timeout and final wakeups.
+
+---
+--- a/sound/core/rawmidi.c
++++ b/sound/core/rawmidi.c
+@@ -261,13 +261,17 @@
+ 	}
+ 
+ 	timeout = wait_event_interruptible_timeout(runtime->sleep,
+-				(runtime->avail >= runtime->buffer_size),
++				runtime->avail >= runtime->buffer_size ||
++				READ_ONCE(substream->rmidi->card->shutdown),
+ 				10*HZ);
+ 
+ 	scoped_guard(spinlock_irq, &substream->lock) {
+ 		if (signal_pending(current))
+ 			err = -ERESTARTSYS;
+-		if (runtime->avail < runtime->buffer_size && !timeout) {
++		else if (runtime->avail < runtime->buffer_size &&
++			 READ_ONCE(substream->rmidi->card->shutdown))
++			err = -ENODEV;
++		else if (runtime->avail < runtime->buffer_size && !timeout) {
+ 			rmidi_warn(substream->rmidi,
+ 				   "rawmidi drain error (avail = %li, buffer_size = %li)\n",
+ 				   (long)runtime->avail, (long)runtime->buffer_size);
+@@ -2074,9 +2078,23 @@
+ static int snd_rawmidi_dev_disconnect(struct snd_device *device)
+ {
+ 	struct snd_rawmidi *rmidi = device->device_data;
++	struct snd_rawmidi_str *output = &rmidi->streams[SNDRV_RAWMIDI_STREAM_OUTPUT];
++	struct snd_rawmidi_substream *out;
+ 	int dir;
+ 
+ 	guard(mutex)(&register_mutex);
++	/*
++	 * A close holds open_mutex while draining output. Wake it before
++	 * waiting for that mutex. The substream lock keeps the runtime
++	 * alive while the port is open. A later drain sees card shutdown
++	 * before sleeping.
++	 */
++	list_for_each_entry(out, &output->substreams, list) {
++		guard(spinlock_irq)(&out->lock);
++		if (out->opened && out->runtime)
++			wake_up(&out->runtime->sleep);
++	}
++
+ 	guard(mutex)(&rmidi->open_mutex);
+ 	wake_up(&rmidi->open_wait);
+ 	list_del_init(&rmidi->list);

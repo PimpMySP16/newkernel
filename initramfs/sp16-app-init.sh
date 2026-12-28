@@ -3,7 +3,8 @@
 # 0.2, section 6.4). /etc/sp16-init.sh execs this (as PID 1) when the command
 # line carries sp16_app=. Order:
 #   1 watchdog keeper (started by /init before this; checked here)
-#   2 storage (eMMC FAT or stick, read-write) so the splash can be read; splash
+#   2 storage (eMMC FAT or stick, read-write) so the splash can be read; splash.
+#     Then the internal storage at /mnt/emmc, as on stock
 #   3 network, in the background (the app does not wait for DHCP): sp16_ip=
 #     at once when the command line carries one, then DHCP; no lease: sp16_ip=,
 #     else link-local; then the test-device services
@@ -15,18 +16,18 @@
 #     thread group is gone (bounded: a thread stuck in the kernel, e.g. a GPU
 #     or DRM teardown after kill -9, must not hold PID 1 in wait() while the
 #     keeper feeds the watchdog). Then bootmenu.next, sync, read-only, flush
-#     the volume's write cache, then the restart: the keeper's WDOG1 1 s
+#     the write caches, then the restart: the keeper's WDOG1 1 s
 #     time-out first (no device_shutdown(), no restart handler), sysrq b 3 s
 #     later, reboot -f only as the last resort (see restart_unit)
-# Never writes raw eMMC or NAND: only files inside the FAT volume it mounts.
+# Never writes raw eMMC or NAND: only files inside the FAT volumes it mounts.
 # Every failure ends in finish(), never in an exit of PID 1.
 #
 # Test hooks (initramfs/selftest-init612.sh; SP16_SANDBOX_MODE=1 never mounts,
 # opens the watchdog, runs DHCP or restarts): SP16_PROC_ROOT, SP16_SYS_ROOT,
 # SP16_RUN_DIR, SP16_MNT, SP16_FB_DEV, SP16_FB_TOOL, SP16_SPLASH_TOOL,
 # SP16_IP_CMD, SP16_DROPBEAR_BIN, SP16_DROPBEAR_KEYS, SP16_APP_GOOD_SEC,
-# SP16_REBOOT_CMD, SP16_EMMC_DEV, SP16_FSYNC_CMD, SP16_RESTART_STEP_SEC,
-# SP16_APP_EXIT_SEC.
+# SP16_REBOOT_CMD, SP16_EMMC_DEV, SP16_EMMC_MNT, SP16_FSYNC_CMD,
+# SP16_RESTART_STEP_SEC, SP16_APP_EXIT_SEC.
 
 PATH=/bin:/sbin:/usr/bin:/usr/sbin:$PATH
 export PATH
@@ -44,8 +45,8 @@ LIB=$SELF_DIR/sp16-bootlib.sh
 if [ "$$" = 1 ]; then
     for v in SP16_SANDBOX_MODE SP16_PROC_ROOT SP16_SYS_ROOT SP16_RUN_DIR SP16_MNT SP16_FB_DEV \
         SP16_FB_TOOL SP16_SPLASH_TOOL SP16_WDOG_TOOL SP16_IP_CMD SP16_DROPBEAR_BIN \
-        SP16_DROPBEAR_KEYS SP16_UDHCPC_SCRIPT SP16_CGI_SRC SP16_EMMC_DEV SP16_APP_GOOD_SEC \
-        SP16_BOOTLIB SP16_FSYNC_CMD SP16_RESTART_STEP_SEC SP16_APP_EXIT_SEC; do
+        SP16_DROPBEAR_KEYS SP16_UDHCPC_SCRIPT SP16_CGI_SRC SP16_EMMC_DEV SP16_EMMC_MNT \
+        SP16_APP_GOOD_SEC SP16_BOOTLIB SP16_FSYNC_CMD SP16_RESTART_STEP_SEC SP16_APP_EXIT_SEC; do
         unset "$v"
     done
     [ "${SP16_REBOOT_CMD:-}" = true ] || unset SP16_REBOOT_CMD
@@ -66,6 +67,7 @@ DROPBEAR_KEYS=${SP16_DROPBEAR_KEYS:-/etc/dropbear/authorized_keys}
 UDHCPC_SCRIPT=${SP16_UDHCPC_SCRIPT:-$SELF_DIR/sp16-udhcpc.sh}
 CGI_SRC=${SP16_CGI_SRC:-$SELF_DIR/sp16-status.cgi}
 EMMC_DEV=${SP16_EMMC_DEV:-/dev/mmcblk0p1}
+EMMC_MNT=${SP16_EMMC_MNT:-/mnt/emmc}   # where stock mounts it, and apps look for it
 GOOD_SEC=${SP16_APP_GOOD_SEC:-10}
 REBOOT_CMD=${SP16_REBOOT_CMD:-reboot -f}
 FSYNC_CMD=${SP16_FSYNC_CMD:-$WDOG_TOOL --flush}
@@ -73,6 +75,7 @@ STEP_SEC=${SP16_RESTART_STEP_SEC:-3}
 EXIT_SEC=${SP16_APP_EXIT_SEC:-10}
 [ "$SANDBOX" = 1 ] && STEP_SEC=${SP16_RESTART_STEP_SEC:-0}
 LOG_CAP=262144
+VFAT_OPTS=rw,noatime,umask=022
 
 INIT_LOG=$RUN/sp16-init.log
 STATUS=$RUN/sp16-status.json
@@ -87,6 +90,8 @@ SESSION=""        # the session folder once mounted
 SESS_LOG=""       # <session>/k612-init.log while the storage is writable
 MOUNTED=0
 MNT_DEV=""
+EMMC_MOUNTED=0     # 1: the internal storage is at $EMMC_MNT
+EMMC_OWN_DEV=""    # its device, when it is not the session volume
 PHASE=start
 APP_PID=""
 NET_DONE=0
@@ -271,15 +276,15 @@ stop_app() {
     reap_app >/dev/null 2>&1
     return 0
 }
-# kill whatever still has a file open for writing on the mount (not us, not the keeper)
-kill_holders() {
+# kill whatever still has a file open on the mount DIR (not us, not the keeper)
+kill_holders() {   # DIR
     kh_keep=$(cat "$WDOG_PIDFILE" 2>/dev/null)
     for kh_d in "$PROC_ROOT"/[0-9]*; do
         kh_p=${kh_d##*/}
         [ "$kh_p" = 1 ] || [ "$kh_p" = $$ ] || [ "$kh_p" = "$kh_keep" ] && continue
         for kh_f in "$kh_d"/fd/*; do
             case "$(readlink "$kh_f" 2>/dev/null)" in
-                "$MNT"|"$MNT"/*)
+                "$1"|"$1"/*)
                     log "storage busy: pid $kh_p ($(cat "$kh_d/comm" 2>/dev/null)): SIGKILL"
                     kill -KILL "$kh_p" 2>/dev/null
                     break
@@ -288,37 +293,41 @@ kill_holders() {
         done
     done
 }
+volume_readonly() {   # DIR
+    if [ "$SANDBOX" = 1 ]; then log "sandbox: would remount $1 read-only"; return 0; fi
+    mount -o remount,ro "$1" 2>/dev/null && { log "$1 read-only"; return 0; }
+    kill_holders "$1"
+    sleep 1
+    sync
+    mount -o remount,ro "$1" 2>/dev/null && { log "$1 read-only"; return 0; }
+    umount "$1" 2>/dev/null && { log "$1 unmounted"; return 0; }
+    log "cannot make $1 read-only: emergency remount (sysrq u)"
+    echo u > "$PROC_ROOT/sysrq-trigger" 2>/dev/null
+    sleep 1
+    return 0
+}
 make_readonly() {
     [ "$MOUNTED" = 1 ] || return 0
     SESS_LOG=""
     sync
-    if [ "$SANDBOX" = 1 ]; then log "sandbox: would remount $MNT read-only"; return 0; fi
-    mount -o remount,ro "$MNT" 2>/dev/null && { log "$MNT read-only"; return 0; }
-    kill_holders
-    sleep 1
-    sync
-    mount -o remount,ro "$MNT" 2>/dev/null && { log "$MNT read-only"; return 0; }
-    umount "$MNT" 2>/dev/null && { log "$MNT unmounted"; return 0; }
-    log "cannot make $MNT read-only: emergency remount (sysrq u)"
-    echo u > "$PROC_ROOT/sysrq-trigger" 2>/dev/null
-    sleep 1
-    return 0
+    [ "$EMMC_MOUNTED" = 1 ] && volume_readonly "$EMMC_MNT"
+    volume_readonly "$MNT"
 }
 # the keeper's pid when it is running, else nothing
 keeper_pid() {
     kp=$(cat "$WDOG_PIDFILE" 2>/dev/null)
     [ -n "$kp" ] && kill -0 "$kp" 2>/dev/null && echo "$kp"
 }
-# flush the volume's write cache: fsync() on the block device (opened
+# flush a volume's write cache: fsync() on the block device (opened
 # read-only by sp16-wdog --flush) issues a cache flush (eMMC FLUSH_CACHE);
 # sync and remount do not, and with no device_shutdown() nothing else will
 # before the reset
-flush_volume() {
-    [ -n "$MNT_DEV" ] || return 0
-    if $FSYNC_CMD "$MNT_DEV" 2>/dev/null; then
-        klog "write cache flushed ($MNT_DEV)"
+flush_volume() {   # DEVICE, or nothing
+    [ -n "$1" ] || return 0
+    if $FSYNC_CMD "$1" 2>/dev/null; then
+        klog "write cache flushed ($1)"
     else
-        klog "cannot flush the write cache of $MNT_DEV (data is synced, read-only)"
+        klog "cannot flush the write cache of $1 (data is synced, read-only)"
     fi
 }
 # The GPU cores' runtime-PM state before the restart, logged (kernel log =
@@ -361,7 +370,8 @@ gpu_state() {
 restart_unit() {
     status restarting
     gpu_state
-    flush_volume
+    flush_volume "$EMMC_OWN_DEV"
+    flush_volume "$MNT_DEV"
     wpid=$(keeper_pid)
     if [ -n "$wpid" ]; then
         rm -f "$WDOG_ACK" 2>/dev/null
@@ -497,7 +507,7 @@ mount_storage() {
             fi
         fi
         if [ -n "$ms_dev" ]; then
-            if mount -t vfat -o rw,noatime,umask=022 "$ms_dev" "$MNT" 2>/dev/null; then
+            if mount -t vfat -o "$VFAT_OPTS" "$ms_dev" "$MNT" 2>/dev/null; then
                 MOUNTED=1
                 MNT_DEV=$ms_dev
                 log "SP16_K612_MOUNT: $ms_dev ($SRC) on $MNT read-write"
@@ -510,6 +520,31 @@ mount_storage() {
     done
     if [ -n "$ms_last" ]; then log "cannot mount $ms_last as vfat"; else log "no $SRC volume appeared"; fi
     return 1
+}
+# The internal storage at $EMMC_MNT, as on stock: apps and projects refer to
+# files there by that path. When the session is on it, the same volume shows at
+# both places. An app can run without it, so a failure is only logged, and the
+# folder goes away again so that nothing is saved into RAM by mistake.
+mount_internal() {
+    if [ "$SANDBOX" = 1 ]; then log "sandbox: would mount the internal storage on $EMMC_MNT"; return 0; fi
+    mkdir -p "$EMMC_MNT"
+    if [ "$SRC" = emmc ]; then
+        mount -o bind "$MNT" "$EMMC_MNT" 2>/dev/null && EMMC_MOUNTED=1
+    else
+        # there long before a stick is: 2 s only covers a slow card
+        mi_end=$(( $(now_s) + 2 ))
+        while [ ! -b "$EMMC_DEV" ] && [ "$(now_s)" -lt "$mi_end" ]; do sleep 0.2 2>/dev/null || sleep 1; done
+        if mount -t vfat -o "$VFAT_OPTS" "$EMMC_DEV" "$EMMC_MNT" 2>/dev/null; then
+            EMMC_MOUNTED=1
+            EMMC_OWN_DEV=$EMMC_DEV
+        fi
+    fi
+    if [ "$EMMC_MOUNTED" = 1 ]; then
+        log "SP16_K612_INTERNAL: $EMMC_DEV on $EMMC_MNT read-write"
+    else
+        rmdir "$EMMC_MNT" 2>/dev/null
+        log "SP16_K612_INTERNAL: no internal storage on $EMMC_MNT"
+    fi
 }
 open_session_log() {
     sl=$SESSION/k612-init.log
@@ -709,6 +744,7 @@ if [ -n "$SPLASH" ]; then
 fi
 display_release "after the splash step"
 band 4
+mount_internal
 
 # ---- 3. network and the test-device services (background) ------------------
 # add_session_keys stays after start_ssh (which empties authorized_keys first),
