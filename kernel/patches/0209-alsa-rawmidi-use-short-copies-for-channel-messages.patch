@@ -1,0 +1,54 @@
+Subject: ALSA: rawmidi: specialize clock and channel message copies
+
+A single status byte or three-byte controller message needs no
+allocation or user copy loop. Stage the entire message before
+taking the output lock as usual. Use constant-sized copies for
+contiguous ring spans after checking availability and alignment.
+Keep partial and wrapped transfers on the existing paths.
+
+---
+--- a/sound/core/rawmidi.c
++++ b/sound/core/rawmidi.c
+@@ -1471,6 +1471,10 @@
+ 	count1 = get_aligned_size(runtime, count1);
+ 	if (count1 <= 0)
+ 		return 0;
++	if (count == 3 && count1 == 3) {
++		memcpy(buffer, runtime->buffer + runtime->hw_ptr, 3);
++		return 3;
++	}
+ 	memcpy(buffer, runtime->buffer + runtime->hw_ptr, count1);
+ 	count = get_aligned_size(runtime, count - count1);
+ 	if (count)
+@@ -1626,8 +1630,14 @@
+ 		if (count1 > (long)runtime->avail)
+ 			count1 = runtime->avail;
+ 
+-		memcpy(runtime->buffer + runtime->appl_ptr,
+-		       kernelbuf + result, count1);
++		if (count1 == 1)
++			runtime->buffer[runtime->appl_ptr] = kernelbuf[result];
++		else if (count1 == 3)
++			memcpy(runtime->buffer + runtime->appl_ptr,
++			       kernelbuf + result, 3);
++		else
++			memcpy(runtime->buffer + runtime->appl_ptr,
++			       kernelbuf + result, count1);
+ 		runtime->appl_ptr += count1;
+ 		if (runtime->appl_ptr == runtime->buffer_size)
+ 			runtime->appl_ptr = 0;
+@@ -1652,6 +1662,14 @@
+ {
+ 	unsigned char small[64], *copy = small;
+ 	long size = sizeof(small), result = 0, count1, written;
++
++	/* A clock byte or a complete channel message fits in one copy. */
++	if (count == 1 || count == 3) {
++		if (count == 1 ? copy_from_user(small, userbuf, 1) :
++				 copy_from_user(small, userbuf, 3))
++			return -EFAULT;
++		return snd_rawmidi_kernel_write1(substream, small, count);
++	}
+ 
+ 	if (count > size) {
+ 		/* With append, others write here too, and the message stays whole */
