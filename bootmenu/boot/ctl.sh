@@ -62,7 +62,9 @@ case "$1" in
     [ -n "$2" ] || die "name the app: ctl check ID"
     t=/dev/shm/ctl_check.$$
     $S/bin/ember16boot resolve --no-last --folder "$F" --embedded $S/apps $PLACES --choice $t "$2" || die "no app $2"
-    . $t; rm -f $t
+    # resolve generates this choice file for the selected app.
+    # shellcheck source=/dev/null
+    . "$t"; rm -f "$t"
     [ "$E16_KERNEL" = 6.12 ] || die "$2 is not a kernel=6.12 app"
     sh $S/launch612.sh --dry-run --folder "${E16_FOLDER:-$F}" --app "$E16_ID" --dir "$E16_DIR" --image "$E16_IMAGE" --cmdline "$E16_CMDLINE" \
        --splash "$E16_SPLASH"

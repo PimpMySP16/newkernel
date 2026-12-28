@@ -27,7 +27,7 @@ back() {   # undo, newest first, then give up. Writable first: what comes back a
 }
 cd /
 rm -f $S/standby.msg
-for i in 1 2 3 4; do          # the boot image (a loop device over autoexec.bin, opened writable) would hold its drive
+for _ in 1 2 3 4; do          # the boot image (a loop device over autoexec.bin, opened writable) would hold its drive
   mounted /mnt/iso || break
   dev=$(top /mnt/iso | cut -d' ' -f1)
   $DO umount /mnt/iso 2>/dev/null || $DO umount -l /mnt/iso 2>/dev/null
@@ -52,7 +52,7 @@ done
 sync; sync
 for m in $DRIVES; do
   name="THE USB STICK"; [ $m = /mnt/emmc ] && name="THE INTERNAL DRIVE"
-  for i in 1 2 3 4; do [ "$(grep -c " $m " $R/proc/mounts)" -gt 1 ] && away $m; done     # the ones below are written too
+  for _ in 1 2 3 4; do [ "$(grep -c " $m " $R/proc/mounts)" -gt 1 ] && away $m; done     # the ones below are written too
   [ "$(grep -c " $m " $R/proc/mounts)" -gt 1 ] && back "$name IS STILL IN USE"
   case ",$(options $m)," in *,ro,*) continue;; esac
   if $DO mount -o remount,ro "$m" 2>/dev/null; then CHANGED="$m $CHANGED"

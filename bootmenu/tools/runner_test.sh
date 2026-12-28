@@ -77,7 +77,17 @@ go() {   # the script's lines; the session starts
   T_OUT=$W T_I=$I T_U=$U PATH=$W/bin:$PATH $SHELL_ "$S/runner.sh" "${LOGTO:-$W/log}" "$SESSION" > "$W/log" 2>&1 &
   RUNNER=$!
 }
-stop() { touch "$W/end"; kill -9 "$(cat "$S/watcher.pid" 2>/dev/null)" 2>/dev/null; c=$(cat "$S/child.pid" 2>/dev/null); kill -9 $RUNNER 2>/dev/null; [ -n "$c" ] && kill -9 "$c" 2>/dev/null; kill -9 $(cat "$W/kid" "$W/kid2" 2>/dev/null) 2>/dev/null; wait 2>/dev/null; }
+stop() {
+  touch "$W/end"
+  kill -9 "$(cat "$S/watcher.pid" 2>/dev/null)" 2>/dev/null
+  c=$(cat "$S/child.pid" 2>/dev/null)
+  kill -9 "$RUNNER" 2>/dev/null
+  [ -n "$c" ] && kill -9 "$c" 2>/dev/null
+  for pidfile in "$W/kid" "$W/kid2"; do
+    if [ -s "$pidfile" ]; then kill -9 "$(cat "$pidfile")" 2>/dev/null; fi
+  done
+  wait 2>/dev/null
+}
 running() { [ -s "$W/env" ]; }
 at_menu() { [ -f "$W/idle" ]; }
 val() { sed -n "s/^$1=//p" "$W/env"; }
