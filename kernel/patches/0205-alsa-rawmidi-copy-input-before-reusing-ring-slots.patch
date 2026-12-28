@@ -11,10 +11,15 @@ second lock or buffer reference. Keep the resize guard between spans,
 the initial threshold check and short results after a later fault.
 Kernel readers still copy directly into their destination.
 
+Use an autoremove wait entry. An ordinary wake unlinks the entry on
+the producer side, so finish_wait can skip a second queue lock.
+For an existing backlog, try larger scratch space without reclaim.
+Keep the bounded stack buffer if memory is tight.
+
 ---
 --- a/sound/core/rawmidi.c
 +++ b/sound/core/rawmidi.c
-@@ -1237,112 +1237,119 @@
+@@ -1237,112 +1237,133 @@
  }
  EXPORT_SYMBOL(snd_rawmidi_receive);
  
@@ -117,7 +122,10 @@ Kernel readers still copy directly into their destination.
 -	rfile = file->private_data;
 -	substream = rfile->input;
 -	if (substream == NULL)
-+	unsigned char copy[512];
++	unsigned char local[512];
++	unsigned char *bulk __free(kfree) = NULL;
++	unsigned char *copy = local;
++	size_t limit = sizeof(local);
 +	ssize_t result = 0;
 +
 +	if (!substream)
@@ -129,20 +137,31 @@ Kernel readers still copy directly into their destination.
 +	if (!count)
 +		return 0;
 +
++	/*
++	 * A long SysEx backlog can otherwise take eight lock round trips
++	 * per page. Availability is only a hint for choosing scratch space.
++	 * Never wait for memory or allocate while holding the stream lock.
++	 */
++	if (count > sizeof(local) && READ_ONCE(runtime->avail) > sizeof(local)) {
++		bulk = kmalloc(2048, GFP_NOWAIT | __GFP_NOWARN);
++		if (bulk) {
++			copy = bulk;
++			limit = 2048;
++		}
++	}
++
 +	spin_lock_irq(&substream->lock);
 +	while (!__snd_rawmidi_ready(runtime)) {
-+		wait_queue_entry_t wait;
++		DEFINE_WAIT(wait);
 +
 +		if (file->f_flags & O_NONBLOCK) {
 +			spin_unlock_irq(&substream->lock);
 +			return -EAGAIN;
 +		}
-+		init_waitqueue_entry(&wait, current);
-+		add_wait_queue(&runtime->sleep, &wait);
-+		set_current_state(TASK_INTERRUPTIBLE);
++		prepare_to_wait(&runtime->sleep, &wait, TASK_INTERRUPTIBLE);
 +		spin_unlock_irq(&substream->lock);
 +		schedule();
-+		remove_wait_queue(&runtime->sleep, &wait);
++		finish_wait(&runtime->sleep, &wait);
 +		if (rfile->rmidi->card->shutdown)
 +			return -ENODEV;
 +		if (signal_pending(current))
@@ -183,7 +202,7 @@ Kernel readers still copy directly into their destination.
 +	 */
 +	while (runtime->avail) {
 +		size_t n = snd_rawmidi_read_chunk(runtime, copy,
-+						  min(count, sizeof(copy)));
++						  min(count, limit));
 +		int err;
 +
 +		count -= n;
