@@ -1,0 +1,103 @@
+Subject: ALSA: rawmidi: wake a drain waiter only when it can finish
+
+A draining close can run and sleep again on every packet as another
+CPU empties the output ring. Under contention waking this thread can
+cost more than encoding the packet.
+
+Filter partial acknowledgements only in the drain wait entry. Keep
+all writer and poll notifications, the original timeout and the
+interruptible sleep. Register before checking readiness again, and
+wake on card shutdown or a concurrent DROP. The buffer reference
+prevents resizing until the entry has been removed.
+
+---
+--- a/sound/core/rawmidi.c
++++ b/sound/core/rawmidi.c
+@@ -234,8 +234,14 @@
+ 			       bool is_input)
+ {
+ 	guard(spinlock_irqsave)(&substream->lock);
+-	if (substream->opened && substream->runtime)
++	if (substream->opened && substream->runtime) {
++		bool draining = !is_input && substream->runtime->drain;
++
+ 		__reset_runtime_ptrs(substream->runtime, is_input);
++		/* A concurrent DROP can empty the ring without another ack. */
++		if (draining)
++			wake_up(&substream->runtime->sleep);
++	}
+ }
+ 
+ int snd_rawmidi_drop_output(struct snd_rawmidi_substream *substream)
+@@ -245,6 +251,59 @@
+ 	return 0;
+ }
+ EXPORT_SYMBOL(snd_rawmidi_drop_output);
++
++struct rawmidi_drain_wait {
++	wait_queue_entry_t entry;
++	struct snd_rawmidi_runtime *runtime;
++};
++
++static bool rawmidi_drain_ready(struct snd_rawmidi_runtime *runtime)
++{
++	return READ_ONCE(runtime->avail) >= runtime->buffer_size ||
++	       READ_ONCE(runtime->substream->rmidi->card->shutdown);
++}
++
++/* A partial acknowledgement can wake writers, but cannot finish a drain. */
++static int rawmidi_drain_wake(wait_queue_entry_t *entry, unsigned int mode,
++			      int flags, void *key)
++{
++	struct rawmidi_drain_wait *wait =
++		container_of(entry, struct rawmidi_drain_wait, entry);
++
++	if (!rawmidi_drain_ready(wait->runtime))
++		return 0;
++	return autoremove_wake_function(entry, mode, flags, key);
++}
++
++static long rawmidi_wait_for_drain(struct snd_rawmidi_runtime *runtime)
++{
++	struct rawmidi_drain_wait wait = { .runtime = runtime };
++	long timeout = 10 * HZ;
++
++	if (rawmidi_drain_ready(runtime))
++		return timeout;
++
++	/* Keep the buffer reference through finish_wait(). A signal wakes
++	 * this task directly, independently of the queue's wake function.
++	 */
++	init_wait_entry(&wait.entry, 0);
++	wait.entry.func = rawmidi_drain_wake;
++	for (;;) {
++		long err = prepare_to_wait_event(&runtime->sleep, &wait.entry,
++						 TASK_INTERRUPTIBLE);
++
++		if (rawmidi_drain_ready(runtime)) {
++			if (!timeout)
++				timeout = 1;
++			break;
++		}
++		if (!timeout || err)
++			break;
++		timeout = schedule_timeout(timeout);
++	}
++	finish_wait(&runtime->sleep, &wait.entry);
++	return timeout;
++}
+ 
+ int snd_rawmidi_drain_output(struct snd_rawmidi_substream *substream)
+ {
+@@ -260,10 +319,7 @@
+ 		runtime->drain = 1;
+ 	}
+ 
+-	timeout = wait_event_interruptible_timeout(runtime->sleep,
+-				runtime->avail >= runtime->buffer_size ||
+-				READ_ONCE(substream->rmidi->card->shutdown),
+-				10*HZ);
++	timeout = rawmidi_wait_for_drain(runtime);
+ 
+ 	scoped_guard(spinlock_irq, &substream->lock) {
+ 		if (signal_pending(current))
