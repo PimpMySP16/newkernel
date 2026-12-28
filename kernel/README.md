@@ -28,7 +28,7 @@ routing and memory reservations in the board files.
 | Display | [Shared panel](dts/imx6q-pioneer-cwx4352.dtsi) on LVDS0, PWM2 backlight | The same panel and PWM. A constant-current driver adds an enable line and four select lines. |
 | Audio | [Shared wiring](dts/imx6q-pioneer-audio.dtsi) on SSI2 and SSI3 from 45.1584 MHz. AUD4 drives the multichannel DAC. | The same wiring from 22.5792 MHz. SSI3 feeds the master output. The backlight uses an AUD4 pad, so AUD4 stays off. |
 | Power and GPU | [Shared rails and GPU](dts/imx6q-pioneer-power.dtsi) on a PFUZE100, with the GPU supply gated as stock does | The same rails, read on a unit. The diagnostic tree leaves the GPU and its supply alone. |
-| Internal storage | eMMC on USDHC3, 8 bits wide at 3.3 V, on through the same file | The same in the GPL board file. An app that starts from the stick finds it unmounted, as on the SP-16. The diagnostic tree keeps it off. |
+| Internal storage | eMMC on USDHC3, 8 bits wide at 3.3 V, on through the same file | The same in the GPL board file. Apps find it at `/mnt/emmc`, as on stock. The diagnostic tree keeps it off. |
 
 ## Responsibilities
 - **Pinned Upstream (`upstream-ref.lock.json`):** Locks upstream `kernel.org` `6.12.y` (`6.12.120`) LTS series, architecture, and fragment/DTS pointers without vendoring kernel source trees (`kernel/build.sh` always applies `patches/series` cleanly even on cached source trees).

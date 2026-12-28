@@ -32,14 +32,15 @@ or `djs1000`, from the device tree.
   `SIGUSR2` = the same in 60 s at the latest (deadline). Band 4 is painted only with `sp16_dev=`.
 - **`init`** hands over to **`sp16-app-init.sh`**, which mounts the eMMC FAT (`/dev/mmcblk0p1`) or the first
   USB disk's first partition read-write on `/mnt/sp16`, shows the splash (**`sp16-splash`**, `splash/`:
-  24/32-bit BMP to the fb in any 16/24/32 bpp format), brings up eth0 (DHCP via **`sp16-udhcpc.sh`**, else
+  24/32-bit BMP to the fb in any 16/24/32 bpp format), mounts the internal storage read-write on `/mnt/emmc`
+  as stock does (the same volume in both places when the app is on it, and only a log line when it is missing), brings up eth0 (DHCP via **`sp16-udhcpc.sh`**, else
   `sp16_ip=`, else `169.254.16.16/16`), starts the test-device services listed in `sp16_dev=` (Dropbear with the
   image's keys + `<session>/ssh/authorized_keys`, `telnetd`, BusyBox `httpd` + **`sp16-status.cgi`**), reads
   `apps/<id>/app.ini` and runs `exe` with the contract environment (`BOOTMENU_*`, `HOME`,
   `BOOTMENU_KERNEL=6.12`, `env=` lines).
 - 10 s after the start it writes `<session>/k612.boots` = `0`. When the app exits it writes
   `<session>/bootmenu.next` (`menu`, or the id the app put in `/run/sp16-next`) with the keeper's 60 s deadline
-  armed, syncs, remounts read-only, flushes the volume's write cache (`sp16-wdog --flush`: `fsync()` on the block device), then
+  armed, syncs, remounts both volumes read-only, flushes their write caches (`sp16-wdog --flush`: `fsync()` on the block device), then
   restarts by WDOG1 time-out: the keeper loads 1 s and stops feeding (a reset ~1 s later, no `device_shutdown()`,
   no restart handler). Still up 3 s later: `sysrq b` (restart handler, no device shutdown); 3 s after that:
   `reboot -f` as the last resort. `reboot -f` is not used first: its device shutdown can stall, imx2_wdt's
