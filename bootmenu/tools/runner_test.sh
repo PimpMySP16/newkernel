@@ -67,8 +67,15 @@ M
   printf '#!/bin/sh\necho "$*" >> "%s/k612.args"\nexit 1\n' "$W" > "$S/launch612.sh"
   printf '#!/bin/sh\necho off >> "%s/standby.args"\necho "NOT SWITCHED OFF: A TEST" > "%s/standby.msg"\nexit 1\n' "$W" "$S" > "$S/standby.sh"
   chmod 755 "$W/bin/mount" "$W/bin/umount" "$W/bin/awk" "$W/EP085_Main_R" "$S/bin/ember16boot"
+  # Standalone BusyBox ash can use built-in applets before searching PATH.
+  # Route the fixture's mount table and simulated lookup failure explicitly.
+  cat > "$S/runner.sh" <<'FIXTURE'
+mount() { "$T_OUT/bin/mount" "$@"; }
+umount() { "$T_OUT/bin/umount" "$@"; }
+awk() { "$T_OUT/bin/awk" "$@"; }
+FIXTURE
   sed -e "s#/tmp/bootmenu#$S#g; s#/proc/mounts#$W/mounts#g; s#/proc/uptime#$W/uptime#g; s#/root/data#$RD#g; s#/root/pdj#$W/pdj#g; s#/dev/shm#$W/shm#g" \
-      -e "s#/mnt/emmc/sp16boot#$I#g; s#/mnt/emmc#$W/emmc#g; s#/media/usb1/sda1#$U#g" boot/runner.sh > "$S/runner.sh"
+      -e "s#/mnt/emmc/sp16boot#$I#g; s#/mnt/emmc#$W/emmc#g; s#/media/usb1/sda1#$U#g" boot/runner.sh >> "$S/runner.sh"
   sed -e "s#/tmp/bootmenu#$S#g; s#/dev/shm#$W/shm#g; s#/mnt/emmc/sp16boot#$I#g; s#/media/usb1/sda1#$U#g" boot/ctl.sh > "$S/ctl.sh"
   SESSION=$I; [ "$1" = stick ] && SESSION=$U; echo "$SESSION" > "$S/usb.path"
 }
