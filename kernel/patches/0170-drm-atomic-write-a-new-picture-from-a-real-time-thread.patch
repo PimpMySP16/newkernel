@@ -22,6 +22,9 @@ real-time work and could settle on the one that is meant for sound.
 A mode set waits for this thread to finish, so it cannot run there.
 Switching a plane off can wait for its channel with a busy loop.
 
+Share the storage for the mutually exclusive work items. Initialize
+only the item that will be queued, after a successful state swap.
+
 ---
 diff --git a/drivers/gpu/drm/drm_atomic_helper.c b/drivers/gpu/drm/drm_atomic_helper.c
 --- a/drivers/gpu/drm/drm_atomic_helper.c
@@ -95,7 +98,16 @@ diff --git a/drivers/gpu/drm/drm_atomic_helper.c b/drivers/gpu/drm/drm_atomic_he
  	int ret;
  
  	if (state->async_update) {
-@@ -2091,14 +2139,20 @@
+@@ -2051,8 +2099,6 @@
+ 	ret = drm_atomic_helper_setup_commit(state, nonblock);
+ 	if (ret)
+ 		return ret;
+-
+-	INIT_WORK(&state->commit_work, commit_work);
+ 
+ 	ret = drm_atomic_helper_prepare_planes(dev, state);
+ 	if (ret)
+@@ -2091,14 +2137,21 @@
  	 *
  	 * NOTE: Commit work has multiple phases, first hardware commit, then
  	 * cleanup. We want them to overlap, hence need system_unbound_wq to
@@ -111,6 +123,7 @@ diff --git a/drivers/gpu/drm/drm_atomic_helper.c b/drivers/gpu/drm/drm_atomic_he
 +		kthread_init_work(&state->flip_work, flip_work);
 +		kthread_queue_work(worker, &state->flip_work);
 +	} else if (nonblock) {
++		INIT_WORK(&state->commit_work, commit_work);
  		queue_work(system_unbound_wq, &state->commit_work);
 -	else
 +	} else {
@@ -154,18 +167,29 @@ diff --git a/include/drm/drm_atomic.h b/include/drm/drm_atomic.h
  
  #include <drm/drm_crtc.h>
  #include <drm/drm_util.h>
-@@ -493,6 +495,14 @@
- 	 * commit without blocking.
+@@ -486,13 +488,18 @@
  	 */
- 	struct work_struct commit_work;
+ 	struct drm_crtc_commit *fake_commit;
+ 
+-	/**
+-	 * @commit_work:
+-	 *
+-	 * Work item which can be used by the driver or helpers to execute the
+-	 * commit without blocking.
+-	 */
+-	struct work_struct commit_work;
++	/* Only one of these workers can own a given commit. */
++	union {
++		/**
++		 * @commit_work: Driver or helper nonblocking commit.
++		 */
++		struct work_struct commit_work;
 +
-+	/**
-+	 * @flip_work:
-+	 *
-+	 * Used for eligible nonblocking flips from real-time or deadline
-+	 * submitters in the vblank thread of a CRTC.
-+	 */
-+	struct kthread_work flip_work;
++		/**
++		 * @flip_work: Eligible flip in the CRTC vblank thread.
++		 */
++		struct kthread_work flip_work;
++	};
  };
  
  void __drm_crtc_commit_free(struct kref *kref);
