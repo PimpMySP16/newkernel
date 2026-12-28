@@ -1,5 +1,5 @@
 From: sp16 <sp16@localhost>
-Subject: drm/atomic: write a new picture from a real-time thread
+Subject: drm/atomic: use vblank worker for real-time page flips
 
 A page flip that doesn't wait leaves the rest to an ordinary worker: wait
 until the GPU is done, then write the registers. When programs keep the
@@ -7,24 +7,34 @@ processor busy, that worker waits for its turn like everyone else, up to a
 few milliseconds. The picture then misses the end of the frame and is shown
 a whole frame late, however urgent the program that drew it.
 
-Use the thread that each CRTC already has for vblank work. Give it the
-lowest real-time priority instead of 50: it comes before all ordinary
-threads, and after sound and the interrupt threads. Nothing else on the
-SP-16 uses it.
+For FIFO, RR and deadline submitters use the thread each CRTC already
+has for vblank work. Keep ordinary submitters on the unbound queue.
+Otherwise their own commit tail can preempt them before the ioctl
+returns. Check policy so a transient boost cannot select this path.
+
+Run the vblank thread at the lowest real-time priority. This keeps it
+ahead of ordinary threads and below the sound and interrupt threads.
 
 Keep it on the CPUs that take interrupts, as the worker was kept off CPU 3
 by workqueue.unbound_cpus. A real-time thread looks for a CPU without other
 real-time work and could settle on the one that is meant for sound.
 
-Two things stay with the ordinary worker. A mode set waits for this thread
-to finish, so it can't run there. Switching a plane off can wait for its
-channel with a busy loop.
+A mode set waits for this thread to finish, so it cannot run there.
+Switching a plane off can wait for its channel with a busy loop.
 
 ---
 diff --git a/drivers/gpu/drm/drm_atomic_helper.c b/drivers/gpu/drm/drm_atomic_helper.c
 --- a/drivers/gpu/drm/drm_atomic_helper.c
 +++ b/drivers/gpu/drm/drm_atomic_helper.c
-@@ -1881,6 +1881,49 @@ static void commit_work(struct work_struct *work)
+@@ -27,6 +27,7 @@
+ 
+ #include <linux/dma-fence.h>
+ #include <linux/ktime.h>
++#include <linux/sched/rt.h>
+ 
+ #include <drm/drm_atomic.h>
+ #include <drm/drm_atomic_helper.h>
+@@ -1881,6 +1882,52 @@
  	commit_tail(state);
  }
  
@@ -51,7 +61,10 @@ diff --git a/drivers/gpu/drm/drm_atomic_helper.c b/drivers/gpu/drm/drm_atomic_he
 +	struct drm_crtc *crtc;
 +	int i;
 +
-+	if (!drm_dev_has_vblank(state->dev))
++	/* Do not preempt an ordinary submitter with its own commit tail.
++	 * A temporary priority boost does not change the requested policy.
++	 */
++	if (!rt_or_dl_task_policy(current) || !drm_dev_has_vblank(state->dev))
 +		return NULL;
 +
 +	for_each_oldnew_plane_in_state(state, plane, old_plane_state,
@@ -74,7 +87,7 @@ diff --git a/drivers/gpu/drm/drm_atomic_helper.c b/drivers/gpu/drm/drm_atomic_he
  /**
   * drm_atomic_helper_async_check - check if state can be committed asynchronously
   * @dev: DRM device
-@@ -2035,6 +2078,7 @@ int drm_atomic_helper_commit(struct drm_device *dev,
+@@ -2035,6 +2082,7 @@
  			     struct drm_atomic_state *state,
  			     bool nonblock)
  {
@@ -82,15 +95,7 @@ diff --git a/drivers/gpu/drm/drm_atomic_helper.c b/drivers/gpu/drm/drm_atomic_he
  	int ret;
  
  	if (state->async_update) {
-@@ -2053,6 +2097,7 @@ int drm_atomic_helper_commit(struct drm_device *dev,
- 		return ret;
- 
- 	INIT_WORK(&state->commit_work, commit_work);
-+	kthread_init_work(&state->flip_work, flip_work);
- 
- 	ret = drm_atomic_helper_prepare_planes(dev, state);
- 	if (ret)
-@@ -2091,11 +2136,15 @@ int drm_atomic_helper_commit(struct drm_device *dev,
+@@ -2091,14 +2139,20 @@
  	 *
  	 * NOTE: Commit work has multiple phases, first hardware commit, then
  	 * cleanup. We want them to overlap, hence need system_unbound_wq to
@@ -102,24 +107,29 @@ diff --git a/drivers/gpu/drm/drm_atomic_helper.c b/drivers/gpu/drm/drm_atomic_he
  	drm_atomic_state_get(state);
 -	if (nonblock)
 +	worker = nonblock ? flip_worker(state) : NULL;
-+	if (worker)
++	if (worker) {
++		kthread_init_work(&state->flip_work, flip_work);
 +		kthread_queue_work(worker, &state->flip_work);
-+	else if (nonblock)
++	} else if (nonblock) {
  		queue_work(system_unbound_wq, &state->commit_work);
- 	else
+-	else
++	} else {
  		commit_tail(state);
++	}
+ 
+ 	return 0;
+ 
 diff --git a/drivers/gpu/drm/drm_vblank_work.c b/drivers/gpu/drm/drm_vblank_work.c
 --- a/drivers/gpu/drm/drm_vblank_work.c
 +++ b/drivers/gpu/drm/drm_vblank_work.c
-@@ -1,5 +1,7 @@
+@@ -1,4 +1,6 @@
  // SPDX-License-Identifier: MIT
- 
-+#include <linux/interrupt.h>
 +
++#include <linux/interrupt.h>
+ 
  #include <uapi/linux/sched/types.h>
  
- #include <drm/drm_print.h>
-@@ -285,6 +287,11 @@ int drm_vblank_worker_init(struct drm_vblank_crtc *vbl
+@@ -285,6 +287,11 @@
  
  	vblank->worker = worker;
  
@@ -135,16 +145,16 @@ diff --git a/drivers/gpu/drm/drm_vblank_work.c b/drivers/gpu/drm/drm_vblank_work
 diff --git a/include/drm/drm_atomic.h b/include/drm/drm_atomic.h
 --- a/include/drm/drm_atomic.h
 +++ b/include/drm/drm_atomic.h
-@@ -28,6 +28,8 @@
+@@ -27,6 +27,8 @@
+ 
  #ifndef DRM_ATOMIC_H_
  #define DRM_ATOMIC_H_
- 
-+#include <linux/kthread.h>
 +
++#include <linux/kthread.h>
+ 
  #include <drm/drm_crtc.h>
  #include <drm/drm_util.h>
- 
-@@ -493,6 +495,14 @@ struct drm_atomic_state {
+@@ -493,6 +495,14 @@
  	 * commit without blocking.
  	 */
  	struct work_struct commit_work;
@@ -152,8 +162,8 @@ diff --git a/include/drm/drm_atomic.h b/include/drm/drm_atomic.h
 +	/**
 +	 * @flip_work:
 +	 *
-+	 * Used by the helpers instead of @commit_work for nonblocking commits
-+	 * without a mode set, in the real-time thread of a CRTC.
++	 * Used for eligible nonblocking flips from real-time or deadline
++	 * submitters in the vblank thread of a CRTC.
 +	 */
 +	struct kthread_work flip_work;
  };
