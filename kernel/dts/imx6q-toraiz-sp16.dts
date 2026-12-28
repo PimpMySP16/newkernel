@@ -46,14 +46,6 @@
 		};
 	};
 
-	reg_emmc_3v3: regulator-emmc-3v3 {
-		compatible = "regulator-fixed";
-		regulator-name = "emmc-3v3";
-		regulator-min-microvolt = <3300000>;
-		regulator-max-microvolt = <3300000>;
-		regulator-always-on;
-	};
-
 	reg_audio_dvdd: regulator-audio-dvdd {
 		compatible = "regulator-fixed";
 		regulator-name = "audio-dvdd-3v3";
@@ -534,16 +526,6 @@
 		fsl,weim-cs-timing = <0x00620081 0x00000000 0x0a002100
 				      0x00000000 0x0a000440 0x00000000>;
 	};
-};
-
-/*
- * Internal 8 GB eMMC (IC3800): kept enabled as /dev/mmcblk0 for internal user
- * sample/project storage while &gpmi stays disabled to protect SLC NAND
- * firmware (ZERO-FLASH). Bring-up initramfs never auto-mounts /dev/mmcblk0.
- */
-&usdhc3 {
-	vmmc-supply = <&reg_emmc_3v3>;
-	status = "okay";
 };
 
 &vpu {

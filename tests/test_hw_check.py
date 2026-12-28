@@ -9,6 +9,7 @@ commands the image has, and run.sh runs with only those.
 """
 from __future__ import annotations
 
+import os
 import re
 import struct
 import tempfile
@@ -163,6 +164,8 @@ FAKES = {
     "ping": 'echo "ping $*"\necho "$FAKE_PING"\necho "ping $*" >> "$FAKE_LOG"\n',
     "dd": """
         echo "dd $*" >> "$FAKE_LOG"
+        # The read test runs the real dd, on the fake device only.
+        case "$*" in "if=$HW_CHECK_DEV/"*) exec /bin/dd "$@" ;; esac
         for a; do case "$a" in of=*) echo data > "${a#of=}" ;; esac; done
         """,
     "sync": "exit 0\n",
@@ -559,6 +562,11 @@ class TestHwCheckAudio(unittest.TestCase):
                 self.assertEqual(runs, [MUTED])
                 self.assertEqual(self.questions(report), [])
 
+    def test_the_internal_storage_name_is_known_and_opens_no_audio(self) -> None:
+        runs, report, _ = self.flow(tests=("internal",))
+        self.assertEqual(runs, [])
+        self.assertNotIn("AUDIO", self.headings(report))
+
     def test_an_unknown_name_opens_nothing(self) -> None:
         for tests in (("audoi",), ("audio", "audoi"), ("--all", "audoi")):
             with self.subTest(tests=tests):
@@ -584,8 +592,8 @@ FAKE_HW_CHECK = """
     """
 
 # What a run leaves in its report folder.
-REPORT = ["dmesg-end.txt", "dmesg-start.txt", "interrupts-end.txt", "network.txt", "report.txt",
-          "system.txt", "usb.txt"]
+REPORT = ["dmesg-end.txt", "dmesg-start.txt", "internal.txt", "interrupts-end.txt", "network.txt",
+          "report.txt", "system.txt", "usb.txt"]
 
 
 # One panel reply per "offset value" argument pair: every word is zero but that one.
@@ -700,14 +708,14 @@ class TestHwCheckPads(unittest.TestCase):
 
 
 class Unit:
-    """The app folder, a data folder and a fake /sys and /proc."""
+    """The app folder, a data folder and a fake /sys, /proc and /dev."""
 
     def __init__(self, root: Path, shell: str) -> None:
         self.shell = shell
         self.root = root
-        self.app, self.home, self.sys, self.proc, self.bin = (
-            root / name for name in ("app", "home", "sys", "proc", "bin"))
-        for folder in (self.app, self.home, self.sys, self.proc, self.bin):
+        self.app, self.home, self.sys, self.proc, self.dev, self.bin = (
+            root / name for name in ("app", "home", "sys", "proc", "dev", "bin"))
+        for folder in (self.app, self.home, self.sys, self.proc, self.dev, self.bin):
             folder.mkdir()
         (self.app / "run.sh").write_bytes((APP / "run.sh").read_bytes())
         script(self.app / "hw-check", FAKE_HW_CHECK)
@@ -730,6 +738,7 @@ class Unit:
             "PATH": f"{posix(self.bin)}:/usr/sbin:/usr/bin:/sbin:/bin",
             "BOOTMENU_APP_DIR": posix(self.app), "BOOTMENU_UNIT": "djs1000", "HOME": posix(self.home),
             "HW_CHECK_SYS": posix(self.sys), "HW_CHECK_PROC": posix(self.proc),
+            "HW_CHECK_DEV": posix(self.dev),
             "FAKE_LOG": posix(self.log), "FAKE_DMESG": posix(self.root / "dmesg"), "FAKE_ROUTE": "",
             "FAKE_PING": "", "FAKE_MOUNT": "", "HW_SEEN": posix(self.seen), "HW_CODE": "0", "HW_ERR": "", **env,
         }
@@ -794,7 +803,7 @@ class TestHwCheckRun(unittest.TestCase):
                 self.assertEqual(unit.report("report.txt").splitlines(),
                                  ["fake result", f"hw-check ended with {code}"])
                 before = (unit.root / "seen.files").read_text().split()
-                for name in ("system.txt", "usb.txt", "dmesg-start.txt"):
+                for name in ("system.txt", "usb.txt", "internal.txt", "dmesg-start.txt"):
                     self.assertIn(name, before)
                 self.assertNotIn("network.txt", before)
 
@@ -967,10 +976,45 @@ class TestHwCheckRun(unittest.TestCase):
         self.assertIn("no USB device controller", unit.report("usb.txt"))
         self.assertEqual(unit.seen.read_text().splitlines()[2], "none")
 
-    def test_its_own_three_parts_run_when_chosen(self) -> None:
-        every = {"stick", "network", "usb-b"}
+    def test_the_internal_storage_is_read_and_left_as_it_was(self) -> None:
+        unit = self.fresh()
+        device = unit.dev / "mmcblk0"
+        content = bytes(range(256)) * 12288  # 3 MiB
+        device.write_bytes(content)
+        os.utime(device, ns=(10**18, 10**18))
+        unit.put("sys/block/mmcblk0/size", "15269888\n")
+        proc = unit.run("internal")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(device.read_bytes(), content)
+        self.assertEqual(device.stat().st_mtime_ns, 10**18)
+        self.assertEqual([p.name for p in unit.dev.iterdir()], ["mmcblk0"])
+        text = unit.report("internal.txt")
+        self.assertIn("==== internal storage read", text)
+        self.assertIn("block/mmcblk0/size: 15269888", text)
+        self.assertIn("3+0 records in", text)
+        self.assertEqual([c for c in unit.calls() if c.split()[0] in ("dd", "mount")],
+                         [f"dd if={posix(device)} of=/dev/null bs=1M count=64"])
+
+    def test_a_missing_internal_device_does_not_stop_the_other_tests(self) -> None:
+        unit = self.fresh()
+        unit.controller("configured")
+        unit.put("sys/class/net/eth0/statistics/rx_packets", "41\n")
+        proc = unit.run("--all", FAKE_ROUTE="198.51.100.1")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("No such file", unit.report("internal.txt"))
+        self.assertFalse((unit.dev / "mmcblk0").exists())
+        calls = [c.split()[0] for c in unit.calls()]
+        for call in ("hw-check", "ping"):
+            self.assertIn(call, calls)
+        self.assertIn("==== stick write", unit.report("usb.txt"))
+        self.assertIn("==== usb-b", unit.report("usb.txt"))
+        self.assertIn("hw-check ended with 0", unit.report("report.txt"))
+
+    def test_its_own_four_parts_run_when_chosen(self) -> None:
+        every = {"stick", "internal", "network", "usb-b"}
         for args, parts in (((), every), (("--all",), every), (("audio", "midi"), set()),
                             (("stick",), {"stick"}), (("network",), {"network"}), (("usb-b",), {"usb-b"}),
+                            (("internal",), {"internal"}),
                             (("audio", "usb-b", "stick"), {"stick", "usb-b"})):
             with self.subTest(args=args):
                 unit = self.fresh()
@@ -979,8 +1023,12 @@ class TestHwCheckRun(unittest.TestCase):
                 proc = unit.run(*args, FAKE_ROUTE="198.51.100.1")
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 calls = {c.split()[0] for c in unit.calls()}
-                self.assertEqual(("dd" in calls, "ping" in calls), ("stick" in parts, "network" in parts))
+                reads = [c.split()[1] for c in unit.calls() if c.startswith("dd ")]
+                self.assertEqual(("if=/dev/zero" in reads, f"if={posix(unit.dev)}/mmcblk0" in reads,
+                                  "ping" in calls),
+                                 ("stick" in parts, "internal" in parts, "network" in parts))
                 folder = unit.home / "report-1"
+                self.assertEqual((folder / "internal.txt").exists(), "internal" in parts)
                 self.assertEqual((folder / "network.txt").exists(), "network" in parts)
                 usb = unit.report("usb.txt") if (folder / "usb.txt").exists() else ""
                 self.assertEqual(("==== stick write" in usb, "==== usb-b" in usb),

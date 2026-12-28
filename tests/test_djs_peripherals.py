@@ -48,6 +48,7 @@ MIDI_PASS_PAD = "MX6QDL_PAD_GPIO_5__GPIO1_IO05"
 USB_OTG, USB_H1 = "usb@2184000", "usb@2184200"
 GPUS = ("gpu@130000", "gpu@134000", "gpu@2204000")
 VPU = "vpu@2040000"
+EMMC = "mmc@2198000"
 I2C2 = "i2c@21a4000"
 USB_A_PADS = ("MX6QDL_PAD_GPIO_0__GPIO1_IO00", "MX6QDL_PAD_GPIO_3__GPIO1_IO03")
 USB_HUB_RESET_PAD = "MX6QDL_PAD_DI0_DISP_CLK__GPIO4_IO16"
@@ -321,7 +322,7 @@ def resolved(tree: Tree, node: Node) -> dict[str, dict[str, object]]:
     return found
 
 
-class TestPowerAndGpuMatchTheSp16(CompiledTrees):
+class TestSharedPartsMatchTheSp16(CompiledTrees):
     def power(self, tree: Tree) -> dict[str, object]:
         pmic = tree.named("pfuze100@8")
         anatop = {n.string("regulator-name"): resolved(tree, n) for n in tree.nodes.values()
@@ -339,6 +340,26 @@ class TestPowerAndGpuMatchTheSp16(CompiledTrees):
             "gpc": resolved(tree, tree.named("gpc@20dc000")),
             "gpus": {name: resolved(tree, tree.named(name)) for name in GPUS},
         }
+
+    def storage(self, tree: Tree) -> dict[str, object]:
+        emmc = tree.named(EMMC)
+        return {
+            "emmc": resolved(tree, emmc),
+            "emmc pins": [resolved(tree, group) for group in tree.pin_groups(emmc)],
+            "emmc supply": resolved(tree, tree.named("regulator-emmc-3v3")),
+        }
+
+    def test_the_internal_storage_its_pins_and_supply_are_the_same(self) -> None:
+        sp16, djs = self.storage(self.sp16), self.storage(self.peripherals)
+        for part in sp16:
+            with self.subTest(part=part):
+                self.assertEqual(djs[part], sp16[part])
+        for tree in (self.sp16, self.peripherals):
+            emmc = tree.named(EMMC)
+            self.assertTrue(tree.available(emmc))
+            self.assertEqual(len(tree.pin_groups(emmc)), 1)
+            self.assertTrue(tree.pins(tree.pin_groups(emmc)[0]))
+            self.assertEqual(tree.phandles[emmc.cells("vmmc-supply")[0]], tree.named("regulator-emmc-3v3"))
 
     def test_rails_supplies_pu_gating_and_gpu_nodes_are_the_same(self) -> None:
         sp16, djs = self.power(self.sp16), self.power(self.peripherals)
@@ -405,6 +426,16 @@ class TestDiagnosticTreeKeepsPeripheralsOff(CompiledTrees):
         self.assertFalse(tree.has("power-domain@1"))
         self.assertFalse(tree.has("regulator-vddpu"))
 
+    def test_internal_storage_stays_off(self) -> None:
+        tree = self.diagnostic
+        controllers = [n for p, n in tree.nodes.items() if re.search(r"/mmc@[0-9a-f]+$", p)]
+        self.assertIn(tree.named(EMMC), controllers)
+        for node in controllers:
+            with self.subTest(node=node.path):
+                self.assertFalse(tree.available(node))
+        self.assertNotIn("vmmc-supply", tree.named(EMMC).props)
+        self.assertFalse(tree.has("regulator-emmc-3v3"))
+
     def test_no_ldb_clock_reparent(self) -> None:
         self.assertNotIn(self.clock_id("IMX6QDL_CLK_LDB_DI0_SEL"), self.clock_parents(self.diagnostic))
 
@@ -423,7 +454,7 @@ class TestPeripheralsTree(CompiledTrees):
         changed = {path.rsplit("/", 1)[-1] for path, node in base.nodes.items()
                    if node.props.get("status") != shown.nodes[path].props.get("status")}
         enabled = {"ipu@2400000", "ldb", "lvds-channel@0", "pwm@2084000", "spi@2010000",
-                   I2C1, AUDMUX, SSI2, SSI3, FEC, UART2, I2C2, USB_H1, USB_OTG, *GPUS}
+                   I2C1, AUDMUX, SSI2, SSI3, FEC, UART2, I2C2, USB_H1, USB_OTG, *GPUS, EMMC}
         self.assertEqual(changed, enabled)
         for name in sorted(enabled):
             with self.subTest(node=name):
@@ -500,7 +531,7 @@ class TestPeripheralsTree(CompiledTrees):
                 for prop in ("pu-supply", "operating-points", "fsl,soc-operating-points"):
                     self.assertNotIn(prop, props)
 
-    def test_storage_stays_disabled_and_only_two_usb_ports_are_on(self) -> None:
+    def test_of_storage_and_usb_only_the_emmc_and_two_ports_are_on(self) -> None:
         tree = self.peripherals
         storage_and_usb = [n for n in tree.nodes.values()
                            if re.search(r"/(mmc|usb|nand-controller|sata|dma-controller)@[0-9a-f]+$", n.path)]
@@ -511,7 +542,7 @@ class TestPeripheralsTree(CompiledTrees):
             if node.path.endswith("dma-controller@20ec000"):
                 continue  # SDMA is a peripheral engine, not storage
             with self.subTest(node=node.path):
-                self.assertEqual(tree.available(node), node.path.rsplit("/", 1)[-1] in (USB_OTG, USB_H1))
+                self.assertEqual(tree.available(node), node.path.rsplit("/", 1)[-1] in (EMMC, USB_OTG, USB_H1))
         self.assertEqual(self.status(tree, "watchdog@20c0000"), "disabled")
 
     def test_only_wdog1_runs_with_a_60_second_timeout_on_every_board(self) -> None:
