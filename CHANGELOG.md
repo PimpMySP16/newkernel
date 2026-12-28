@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - A second DJS-1000 device tree enables the screen, the GPU, the touch strip, audio, Ethernet, USB, DIN MIDI and internal storage.
 - A library that draws with the 2D core without OpenGL, and a program that dims, warms or greys the whole screen (`userspace/`). Not run on a unit.
 - `launch-kernel.sh --app ID` starts an app on Linux 6.12 on either unit. The DJS-1000 starts apps the way the SP-16 does, with the second device tree.
+- Apps on either unit find the internal storage at `/mnt/emmc`, as on the stock kernel, also when they start from a stick.
 - App starts on either unit no longer show the loader's colour bands, and keep the display running until the first picture. An app can add a `splash.bmp` to show while it loads. `launch-kernel.sh --bands` brings the bands back.
 - A guided hardware check app for Linux 6.12 (`bootmenu-app/hw-check/`). It tests the unit's screen, controls, audio, MIDI, network, USB and internal storage, and saves the results on the stick. `args=` in its `app.ini` picks the tests to run.
 - The build makes two DJS-1000 kernel images beside the SP-16 one from the same kernel. The release bundle still holds only the SP-16 image.
