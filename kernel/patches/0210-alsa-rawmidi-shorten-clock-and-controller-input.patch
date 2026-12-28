@@ -1,0 +1,102 @@
+Subject: ALSA: rawmidi: shorten timestamp and controller delivery
+
+Initialize single-byte timestamp records in one operation and clear
+only the unused part after copying longer payloads. Handle one full
+contiguous record before entering the bulk read loop. Retain the
+readiness and space checks and copy to userspace after unlocking.
+Use fixed-size copies for contiguous three-byte channel messages.
+
+---
+--- a/sound/core/rawmidi.c
++++ b/sound/core/rawmidi.c
+@@ -1101,17 +1101,25 @@
+ 			break;
+ 		}
+ 		frame = (void *)(runtime->buffer + runtime->hw_ptr);
+-		frame->frame_type = 0;
+-		frame->length = length;
+-		memset(frame->reserved, 0, sizeof(frame->reserved));
+-		frame->tv_sec = tstamp->tv_sec;
+-		frame->tv_nsec = tstamp->tv_nsec;
+-		if (length < SNDRV_RAWMIDI_FRAMING_DATA_LENGTH)
+-			memset(frame->data, 0, sizeof(frame->data));
+-		if (length == 1)
+-			frame->data[0] = *buffer;
+-		else
++		if (length == 1) {
++			/* One clock byte. Clear every unused byte in the record. */
++			*frame = (struct snd_rawmidi_framing_tstamp) {
++				.length = 1,
++				.tv_sec = tstamp->tv_sec,
++				.tv_nsec = tstamp->tv_nsec,
++				.data = { *buffer },
++			};
++		} else {
++			frame->frame_type = 0;
++			frame->length = length;
++			memset(frame->reserved, 0, sizeof(frame->reserved));
++			frame->tv_sec = tstamp->tv_sec;
++			frame->tv_nsec = tstamp->tv_nsec;
+ 			memcpy(frame->data, buffer, length);
++			if (length < sizeof(frame->data))
++				memset(frame->data + length, 0,
++				       sizeof(frame->data) - length);
++		}
+ 		buffer += length;
+ 		src_count -= length;
+ 		runtime->avail += frame_size;
+@@ -1202,7 +1210,10 @@
+ 		count1 = get_aligned_size(runtime, count1);
+ 		if (!count1)
+ 			return result;
+-		memcpy(runtime->buffer + runtime->hw_ptr, buffer, count1);
++		if (count1 == 3)
++			memcpy(runtime->buffer + runtime->hw_ptr, buffer, 3);
++		else
++			memcpy(runtime->buffer + runtime->hw_ptr, buffer, count1);
+ 		runtime->hw_ptr += count1;
+ 		if (runtime->hw_ptr == runtime->buffer_size)
+ 			runtime->hw_ptr = 0;
+@@ -1247,6 +1258,8 @@
+ 	if (buf) {
+ 		if (n == 1)
+ 			*buf = runtime->buffer[pos];
++		else if (n == 3)
++			memcpy(buf, runtime->buffer + pos, 3);
+ 		else if (n == sizeof(struct snd_rawmidi_framing_tstamp))
+ 			memcpy(buf, runtime->buffer + pos,
+ 			       sizeof(struct snd_rawmidi_framing_tstamp));
+@@ -1336,6 +1349,16 @@
+ 		}
+ 	}
+ 
++	/* A complete, contiguous timestamped record needs one snapshot. */
++	if (count == frame_size && runtime->avail >= frame_size &&
++	    runtime->buffer_size - runtime->appl_ptr >= frame_size) {
++		snd_rawmidi_read_chunk(runtime, local, frame_size);
++		spin_unlock_irq(&substream->lock);
++		if (copy_to_user(buf, local, frame_size))
++			return -EFAULT;
++		return frame_size;
++	}
++
+ 	/*
+ 	 * Input can reuse the slots as soon as we drop the lock. A buffer
+ 	 * reference protects the allocation, but not the bytes in it.
+@@ -1351,14 +1374,10 @@
+ 			snd_rawmidi_buffer_ref(runtime);
+ 		spin_unlock_irq(&substream->lock);
+ 
+-		/* A single timestamped frame needs no partial-read handling. */
+-		if (n == frame_size && !count && !result) {
+-			if (copy_to_user(buf, copy, frame_size))
+-				return -EFAULT;
+-			return n;
+-		}
+ 		if (n == 1)
+ 			err = put_user(copy[0], buf + result);
++		else if (n == 3)
++			err = copy_to_user(buf + result, copy, 3) ? -EFAULT : 0;
+ 		else
+ 			err = copy_to_user(buf + result, copy, n) ? -EFAULT : 0;
+ 		if (!err)

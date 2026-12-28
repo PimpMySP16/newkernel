@@ -160,6 +160,7 @@
 0195-alsa-rawmidi-wrap-input-pointers-at-the-ring-boundary.patch
 0196-alsa-rawmidi-skip-empty-input-wakeups.patch
 0205-alsa-rawmidi-copy-input-before-reusing-ring-slots.patch
+0210-alsa-rawmidi-shorten-clock-and-controller-input.patch
 0167-alsa-serial-generic-send-the-last-bytes-before-close.patch
 0168-alsa-serial-generic-drop-bytes-that-no-program-listens-to.patch
 0169-serdev-serve-the-port-with-a-real-time-thread.patch
