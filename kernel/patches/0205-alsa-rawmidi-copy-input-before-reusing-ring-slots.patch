@@ -14,12 +14,14 @@ Kernel readers still copy directly into their destination.
 Use an autoremove wait entry. An ordinary wake unlinks the entry on
 the producer side, so finish_wait can skip a second queue lock.
 For an existing backlog, try larger scratch space without reclaim.
-Keep the bounded stack buffer if memory is tight.
+Keep the bounded stack buffer if memory is tight. Use fixed lengths
+for the common single byte and timestamped record copies, only once
+the available and contiguous byte counts have been checked.
 
 ---
 --- a/sound/core/rawmidi.c
 +++ b/sound/core/rawmidi.c
-@@ -1237,112 +1237,133 @@
+@@ -1237,112 +1237,143 @@
  }
  EXPORT_SYMBOL(snd_rawmidi_receive);
  
@@ -68,7 +70,7 @@ Keep the bounded stack buffer if memory is tight.
 -	spin_unlock_irqrestore(&substream->lock, flags);
 -	return result > 0 ? result : err;
 +/* Copy one contiguous span while holding the substream lock. */
-+static size_t snd_rawmidi_read_chunk(struct snd_rawmidi_runtime *runtime,
++static inline size_t snd_rawmidi_read_chunk(struct snd_rawmidi_runtime *runtime,
 +				     unsigned char *buf, size_t count)
 +{
 +	size_t pos = runtime->appl_ptr;
@@ -77,6 +79,9 @@ Keep the bounded stack buffer if memory is tight.
 +	if (buf) {
 +		if (n == 1)
 +			*buf = runtime->buffer[pos];
++		else if (n == sizeof(struct snd_rawmidi_framing_tstamp))
++			memcpy(buf, runtime->buffer + pos,
++			       sizeof(struct snd_rawmidi_framing_tstamp));
 +		else
 +			memcpy(buf, runtime->buffer + pos, n);
 +	}
@@ -126,6 +131,7 @@ Keep the bounded stack buffer if memory is tight.
 +	unsigned char *bulk __free(kfree) = NULL;
 +	unsigned char *copy = local;
 +	size_t limit = sizeof(local);
++	const size_t frame_size = sizeof(struct snd_rawmidi_framing_tstamp);
 +	ssize_t result = 0;
 +
 +	if (!substream)
@@ -220,6 +226,12 @@ Keep the bounded stack buffer if memory is tight.
 -		count -= count1;
 -	}
 +
++		/* A single timestamped frame needs no partial-read handling. */
++		if (n == frame_size && !count && !result) {
++			if (copy_to_user(buf, copy, frame_size))
++				return -EFAULT;
++			return n;
++		}
 +		if (n == 1)
 +			err = put_user(copy[0], buf + result);
 +		else
