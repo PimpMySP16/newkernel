@@ -1,0 +1,98 @@
+Subject: rcu: avoid draining a large ready batch ahead of a waiting task
+
+On i.MX6Q a periodic kvfree monitor can run between the first MIDI
+wake and the reader. In a traced ARM guest, bulk and list frees
+accounted for over 40000 instructions on that path.
+
+When another task is runnable, try the existing RCU batch queue
+before freeing dozens of ready objects inline. This can cost one
+extra grace period. Keep the immediate drain for the shrinker,
+the rescuer, small batches and the full-page high-water mark.
+If neither slot is available, drain ready objects as before.
+Keep the same locks, grace-period checks, barrier and rearm logic.
+
+---
+--- a/kernel/rcu/tree.c
++++ b/kernel/rcu/tree.c
+@@ -26,6 +26,7 @@
+ #include <linux/interrupt.h>
+ #include <linux/sched.h>
+ #include <linux/sched/debug.h>
++#include <linux/sched/stat.h>
+ #include <linux/nmi.h>
+ #include <linux/atomic.h>
+ #include <linux/bitops.h>
+@@ -3612,19 +3613,16 @@
+ 	return queued;
+ }
+ 
+-/*
+- * This function is invoked after the KFREE_DRAIN_JIFFIES timeout.
+- */
+-static void kfree_rcu_monitor(struct work_struct *work)
+-{
+-	struct kfree_rcu_cpu *krcp = container_of(work,
+-		struct kfree_rcu_cpu, monitor_work.work);
+-
+-	// Drain ready for reclaim.
+-	kvfree_rcu_drain_ready(krcp);
+-
+-	// Queue a batch for a rest.
+-	kvfree_rcu_queue_batch(krcp);
++static void kfree_rcu_drain(struct kfree_rcu_cpu *krcp, bool prefer_queue)
++{
++	/*
++	 * If both RCU work slots are in use, reclaim ready objects here
++	 * as usual. In particular, don't wait for another monitor timeout.
++	 */
++	if (!prefer_queue || !kvfree_rcu_queue_batch(krcp)) {
++		kvfree_rcu_drain_ready(krcp);
++		kvfree_rcu_queue_batch(krcp);
++	}
+ 
+ 	// If there is nothing to detach, it means that our job is
+ 	// successfully done here. In case of having at least one
+@@ -3633,6 +3631,34 @@
+ 	// still in progress.
+ 	if (need_offload_krc(krcp))
+ 		schedule_delayed_monitor_work(krcp);
++}
++
++/*
++ * This function is invoked after the KFREE_DRAIN_JIFFIES timeout.
++ */
++static void kfree_rcu_monitor(struct work_struct *work)
++{
++	struct kfree_rcu_cpu *krcp = container_of(work,
++		struct kfree_rcu_cpu, monitor_work.work);
++	bool busy = false;
++
++	/*
++	 * An i.MX6Q worker can run ahead of a just-woken MIDI reader.
++	 * Let the existing grace-period work take a large batch in that
++	 * case. Leave small batches, urgent full batches and the rescuer
++	 * on the usual path. The run queue snapshot is only a hint.
++	 */
++	if (IS_ENABLED(CONFIG_SOC_IMX6Q) && !current_is_workqueue_rescuer()) {
++		int count = krc_count(krcp);
++
++		if (count >= 32 && count < KVFREE_BULK_MAX_ENTR) {
++			preempt_disable();
++			busy = !single_task_running();
++			preempt_enable();
++		}
++	}
++
++	kfree_rcu_drain(krcp, busy);
+ }
+ 
+ static enum hrtimer_restart
+@@ -3955,7 +3981,7 @@
+ 
+ 		count = krc_count(krcp);
+ 		count += drain_page_cache(krcp);
+-		kfree_rcu_monitor(&krcp->monitor_work.work);
++		kfree_rcu_drain(krcp, false);
+ 
+ 		sc->nr_to_scan -= count;
+ 		freed += count;

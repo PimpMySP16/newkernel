@@ -72,6 +72,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Changed
 - MIDI input skips empty wakeups and still notifies waiting readers on the first available byte by default. Polling reuses the open streams, and USB MIDI avoids setting the input bit again when the port is already active (patches `0196`, `0197`).
 - On i.MX6Q, scheduler load accounting during wakeups uses checked multiplication for common divisions. Larger sums and estimates outside the correction range still use division (patch `0198`).
+- On a busy i.MX6Q CPU, the periodic RCU worker can queue a batch of deferred frees so a runnable reader can resume sooner. Direct memory reclaim keeps its normal path (patch `0199`).
 - MIDI input now checks for the end of the buffer without a software division on each message (patch `0195`).
 - Sending USB MIDI visits only active cables and reads up to 16 queued bytes at once. A lone clock byte still goes out immediately. MIDI output also avoids a division on each byte (patches `0193`, `0194`).
 - USB MIDI is sent as soon as a program writes it, to a USB device as well as to a computer on the USB-B port. Until now it waited for a kernel worker on the same processor. A byte that is written while the transfer before ends no longer stays behind until the next write. A program that closes the port after the device was unplugged no longer waits 10 seconds for bytes that were left (patch `0172`). `tests/usb-midi-send.py` runs the code of both drivers. Not run on a unit.
