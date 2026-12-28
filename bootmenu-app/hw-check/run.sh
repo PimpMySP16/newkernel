@@ -7,6 +7,7 @@ set -u
 APP=${BOOTMENU_APP_DIR:?start this as an app}
 SYS=${HW_CHECK_SYS:-/sys}
 PROC=${HW_CHECK_PROC:-/proc}
+DEV=${HW_CHECK_DEV:-/dev}
 
 n=1
 while [ -e "$HOME/report-$n" ]; do n=$((n + 1)); done
@@ -68,6 +69,12 @@ stick_speed() {
     rm -f "$OUT/speed.tmp"
 }
 
+# Reads only, and nothing is mounted. The kernel log has the errors, if any.
+internal_read() {
+    show_files "$SYS"/block/mmcblk0/size
+    dd if="$DEV/mmcblk0" of=/dev/null bs=1M count=64
+}
+
 # A MIDI device on USB-B. It is removed again after the wait. This runs last,
 # because nothing may be connected there while the stock system hands over.
 usb_b() {
@@ -107,13 +114,15 @@ usb_b() {
     section "sound details" show_files "$PROC"/asound/card*/pcm*/sub0/info
     section "usb devices" show_files "$SYS"/bus/usb/devices/*/product \
         "$SYS"/bus/usb/devices/*/idVendor "$SYS"/bus/usb/devices/*/speed
-    section "nodes" ls /dev/snd /dev/spidev0.1 /dev/spidev2.0 /dev/fb0
+    section "nodes" ls /dev/snd /dev/spidev0.1 /dev/spidev2.0 /dev/fb0 \
+        /dev/dri/renderD128 /dev/mmcblk0p1
     section "waiting drivers" cat "$SYS/kernel/debug/devices_deferred"
 } > "$OUT/system.txt" 2>&1
 sync
 dmesg | mask > "$OUT/dmesg-start.txt"
 sync
 wanted stick && section "stick write" stick_speed > "$OUT/usb.txt" 2>&1
+wanted internal && section "internal storage read" internal_read > "$OUT/internal.txt" 2>&1
 sync
 
 # The DIN port is the raw MIDI card made by the serial driver.

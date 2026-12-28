@@ -9,11 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 - DJS-1000 exit codes, supported firmware and the checks that need a unit (`docs/01-bringup/DJS1000-DIAGNOSTIC.md`).
-- A second DJS-1000 device tree enables the screen, the touch strip, audio, Ethernet, USB and DIN MIDI.
+- A second DJS-1000 device tree enables the screen, the GPU, the touch strip, audio, Ethernet, USB, DIN MIDI and internal storage.
 - A library that draws with the 2D core without OpenGL, and a program that dims, warms or greys the whole screen (`userspace/`). Not run on a unit.
 - `launch-kernel.sh --app ID` starts an app on Linux 6.12 on either unit. The DJS-1000 starts apps the way the SP-16 does, with the second device tree.
+- Apps on either unit find the internal storage at `/mnt/emmc`, as on the stock kernel, also when they start from a stick.
 - App starts on either unit no longer show the loader's colour bands, and keep the display running until the first picture. An app can add a `splash.bmp` to show while it loads. `launch-kernel.sh --bands` brings the bands back.
-- A guided hardware check app for Linux 6.12 (`bootmenu-app/hw-check/`). It tests the unit's screen, controls, audio, MIDI, network and USB, and saves the results on the stick. `args=` in its `app.ini` picks the tests to run.
+- A guided hardware check app for Linux 6.12 (`bootmenu-app/hw-check/`). It tests the unit's screen, controls, audio, MIDI, network, USB and internal storage, and saves the results on the stick. `args=` in its `app.ini` picks the tests to run.
 - The build makes two DJS-1000 kernel images beside the SP-16 one from the same kernel. The release bundle still holds only the SP-16 image.
 - The SP-16 and DJS-1000 kernels have IP multicast, as the stock kernels do.
 - The DJS-1000 diagnostic tree leaves the GPU and VPU power domain unmanaged. The diagnostic checks usable RAM and timer interrupts on four cores. On a unit, it uses muted panel lamps to show the Stage 3 result.

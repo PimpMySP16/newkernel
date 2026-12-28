@@ -113,6 +113,7 @@ def make_tree(root: Path, tree: str = "diagnostic", minimal_dtb: bool = False) -
             for mode in ("peripheral", "host"):
                 usb = f'status = "disabled"; dr_mode = "{mode}";'
                 text = text.replace(usb, usb.replace("disabled", "okay"))
+            text = text.replace('mmc@2198000 { status = "disabled"; };', 'mmc@2198000 { status = "okay"; };')
         source = root / "minimal.dts"
         source.write_text(text, encoding="ascii", newline="\n")
         subprocess.run(["dtc", "-q", "-I", "dts", "-O", "dtb", "-o", str(dtb), str(source)], check=True)
@@ -448,6 +449,25 @@ class TestDjsLayout(unittest.TestCase):
                         with self.subTest(node=node, prop=prop, mode=mode):
                             proc = run_check(CHECK, root, report, mode, str(root))
                             self.assertNotEqual(proc.returncode, 0)
+
+    @unittest.skipUnless(all(shutil.which(tool) for tool in ("dtc", "fdtget", "fdtput")),
+                         "FDT tools not available")
+    def test_each_tree_needs_its_own_emmc_state(self) -> None:
+        node = "/soc/bus@2100000/mmc@2198000"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            trees = {"diagnostic": make_build(root, minimal_dtb=True),
+                     "peripherals": make_tree(root, "peripherals", minimal_dtb=True)}
+            for tree, right, wrong in (("diagnostic", "disabled", "okay"), ("peripherals", "okay", "disabled")):
+                dtb = trees[tree]
+                for status, ok in ((right, True), (wrong, False)):
+                    subprocess.run(["fdtput", "-t", "s", str(dtb), node, "status", status], check=True)
+                    for mode, report in (("--measure-build", None), ("--build-dir", REPORT)):
+                        with self.subTest(tree=tree, status=status, mode=mode):
+                            proc = run_check(CHECK, root, report, mode, str(root), "--tree", tree)
+                            self.assertEqual(proc.returncode == 0, ok, msg=proc.stdout + proc.stderr)
+                            if not ok:
+                                self.assertIn("eMMC", proc.stderr)
 
     @unittest.skipUnless(shutil.which("fdtget") and shutil.which("dtc"), "FDT tools not available")
     def test_each_tree_passes_only_as_itself(self) -> None:
