@@ -1,0 +1,81 @@
+Subject: sched: pelt: share a checked quotient estimate on i.MX6Q
+
+A MIDI poll wake can run the load average updates for both the task
+and its run queue. Each update divides three sums by the same number.
+Those divisions run in software on Cortex-A9.
+
+Reuse a refined estimate of the scaled reciprocal across the three
+products. Accept a quotient only when its full-width remainder proves
+it exact or one low. Otherwise divide normally. Retain the existing
+64-bit path for large sums and other targets. Leave decay, rounding,
+task selection and the order of the published averages unchanged.
+
+---
+--- a/kernel/sched/pelt.c
++++ b/kernel/sched/pelt.c
+@@ -230,6 +230,38 @@
+ }
+ 
+ /*
++ * PELT divides three sums by the same divider. The Cortex-A9 has
++ * no integer divide instruction. Share a scaled reciprocal across
++ * those sums and check each quotient against the original divider.
++ */
++static __always_inline u32 pelt_mult(u32 divider)
++{
++	/*
++	 * Across the 1024 PELT dividers, 2^32 / divider falls by just
++	 * under two per step. Start with this line, then refine once
++	 * using the residual 2^32 - mult * divider in unsigned arithmetic.
++	 */
++	u32 mult = U32_MAX / PELT_MIN_DIVIDER -
++		   2 * (divider - PELT_MIN_DIVIDER);
++
++	mult += ((u64)mult * (0U - mult * divider)) >> 32;
++	if (0U - mult * divider >= divider)
++		mult++;
++	return mult;
++}
++
++static __always_inline u32 pelt_div_u32(u32 sum, u32 divider, u32 mult)
++{
++	u32 q = ((u64)sum * mult) >> 32;
++	u64 rem = sum - (u64)q * divider;
++
++	/* An overestimate also fails this check by unsigned wraparound. */
++	if (likely(rem < 2 * divider))
++		return q + (rem >= divider);
++	return sum / divider;
++}
++
++/*
+  * When syncing *_avg with *_sum, we must take into account the current
+  * position in the PELT segment otherwise the remaining part of the segment
+  * will be considered as idle time whereas it's not yet elapsed and this will
+@@ -257,12 +289,24 @@
+ ___update_load_avg(struct sched_avg *sa, unsigned long load)
+ {
+ 	u32 divider = get_pelt_divider(sa);
++	u64 weighted = load * sa->load_sum;
++	u64 runnable = sa->runnable_sum;
++
++	if (IS_ENABLED(CONFIG_SOC_IMX6Q) &&
++	    likely(!upper_32_bits(weighted | runnable))) {
++		u32 mult = pelt_mult(divider);
++
++		sa->load_avg = pelt_div_u32(weighted, divider, mult);
++		sa->runnable_avg = pelt_div_u32(runnable, divider, mult);
++		WRITE_ONCE(sa->util_avg, pelt_div_u32(sa->util_sum, divider, mult));
++		return;
++	}
+ 
+ 	/*
+ 	 * Step 2: update *_avg.
+ 	 */
+-	sa->load_avg = div_u64(load * sa->load_sum, divider);
+-	sa->runnable_avg = div_u64(sa->runnable_sum, divider);
++	sa->load_avg = div_u64(weighted, divider);
++	sa->runnable_avg = div_u64(runnable, divider);
+ 	WRITE_ONCE(sa->util_avg, sa->util_sum / divider);
+ }
+ 
