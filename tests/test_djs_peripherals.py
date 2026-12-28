@@ -1,7 +1,7 @@
-"""The DJS-1000 screen, touch strip, audio, Ethernet, USB and DIN MIDI, and the SP-16 wiring they share.
+"""The DJS-1000 screen, GPU, touch strip, audio, Ethernet, USB and DIN MIDI, and the SP-16 wiring they share.
 
 The diagnostic DJS-1000 tree keeps them off. The peripherals tree turns on
-IPU1, LDB, PWM2, the backlight, ECSPI3, I2C1, the AUDMUX, SSI2, SSI3, FEC,
+the GPU cores, IPU1, LDB, PWM2, the backlight, ECSPI3, I2C1, the AUDMUX, SSI2, SSI3, FEC,
 UART2, I2C2, USB H1 and USB OTG and nothing else. Every check reads
 the DTB that cpp and dtc produce, so it needs the kernel headers
 (SP16_WORK_DIR).
@@ -46,6 +46,8 @@ UART2_PADS = {
 MIDI_HOG = (1, 5, "output-low")
 MIDI_PASS_PAD = "MX6QDL_PAD_GPIO_5__GPIO1_IO05"
 USB_OTG, USB_H1 = "usb@2184000", "usb@2184200"
+GPUS = ("gpu@130000", "gpu@134000", "gpu@2204000")
+VPU = "vpu@2040000"
 I2C2 = "i2c@21a4000"
 USB_A_PADS = ("MX6QDL_PAD_GPIO_0__GPIO1_IO00", "MX6QDL_PAD_GPIO_3__GPIO1_IO03")
 USB_HUB_RESET_PAD = "MX6QDL_PAD_DI0_DISP_CLK__GPIO4_IO16"
@@ -287,6 +289,73 @@ class CompiledTrees(unittest.TestCase):
         return int(defines[name])
 
 
+# Properties that hold phandles, with the property of the target that says how
+# many argument cells follow each one. None means there are none.
+REFERENCES = {"clocks": "#clock-cells", "power-domains": "#power-domain-cells",
+              "resets": "#reset-cells", "pinctrl-0": None, "interrupt-parent": None}
+
+
+def resolved(tree: Tree, node: Node) -> dict[str, dict[str, object]]:
+    """A node and everything under it, with each phandle replaced by its target's path.
+
+    Phandle numbers differ between trees, so raw bytes cannot be compared.
+    """
+    props: dict[str, object] = {}
+    for name, raw in node.props.items():
+        if name == "phandle":
+            continue
+        if name not in REFERENCES and not name.endswith("-supply"):
+            props[name] = raw
+            continue
+        cells, values, index = node.cells(name), [], 0
+        while index < len(cells):
+            target = tree.phandles[cells[index]]
+            size = REFERENCES.get(name)
+            count = target.cells(size)[0] if size else 0
+            values.append((target.path, tuple(cells[index + 1:index + 1 + count])))
+            index += 1 + count
+        props[name] = values
+    found = {node.path: props}
+    for child in node.children.values():
+        found.update(resolved(tree, child))
+    return found
+
+
+class TestPowerAndGpuMatchTheSp16(CompiledTrees):
+    def power(self, tree: Tree) -> dict[str, object]:
+        pmic = tree.named("pfuze100@8")
+        anatop = {n.string("regulator-name"): resolved(tree, n) for n in tree.nodes.values()
+                  if "fsl,anatop-regulator" in n.strings("compatible")}
+        return {
+            "pmic": resolved(tree, pmic),
+            "pmic pins": [resolved(tree, group) for group in tree.pin_groups(pmic)],
+            "anatop": anatop,
+            "core supplies": {
+                (index, prop): resolved(tree, cpu)[cpu.path].get(prop)
+                for index in range(4)
+                for cpu in [tree.named(f"cpu@{index}")]
+                for prop in ("arm-supply", "soc-supply")
+            },
+            "gpc": resolved(tree, tree.named("gpc@20dc000")),
+            "gpus": {name: resolved(tree, tree.named(name)) for name in GPUS},
+        }
+
+    def test_rails_supplies_pu_gating_and_gpu_nodes_are_the_same(self) -> None:
+        sp16, djs = self.power(self.sp16), self.power(self.peripherals)
+        for part in sp16:
+            with self.subTest(part=part):
+                self.assertEqual(djs[part], sp16[part])
+        # Guard against two trees that agree only because both lack a part.
+        for tree in (self.sp16, self.peripherals):
+            for name in (I2C2, "pfuze100@8", "power-domain@1", *GPUS):
+                with self.subTest(node=name):
+                    self.assertTrue(tree.available(tree.named(name)))
+            self.assertEqual(len(tree.named("regulators").children), 15)
+            self.assertIn("vddpu", djs["anatop"])
+            self.assertIn("pioneer,stock-gating", tree.named("power-domain@1").props)
+        self.assertNotIn(None, sp16["core supplies"].values())
+
+
 class TestDiagnosticTreeKeepsPeripheralsOff(CompiledTrees):
     def test_display_controllers_stay_disabled(self) -> None:
         tree = self.diagnostic
@@ -326,6 +395,16 @@ class TestDiagnosticTreeKeepsPeripheralsOff(CompiledTrees):
                 self.assertFalse(tree.has(name))
         self.assertNotIn(self.clock_id("IMX6QDL_CLK_SSI2_SEL"), self.clock_parents(tree))
 
+    def test_gpu_and_pu_power_stay_off(self) -> None:
+        tree = self.diagnostic
+        for name in (*GPUS, VPU):
+            with self.subTest(node=name):
+                node = tree.named(name)
+                self.assertEqual(node.string("status"), "disabled")
+                self.assertNotIn("power-domains", node.props)
+        self.assertFalse(tree.has("power-domain@1"))
+        self.assertFalse(tree.has("regulator-vddpu"))
+
     def test_no_ldb_clock_reparent(self) -> None:
         self.assertNotIn(self.clock_id("IMX6QDL_CLK_LDB_DI0_SEL"), self.clock_parents(self.diagnostic))
 
@@ -344,7 +423,7 @@ class TestPeripheralsTree(CompiledTrees):
         changed = {path.rsplit("/", 1)[-1] for path, node in base.nodes.items()
                    if node.props.get("status") != shown.nodes[path].props.get("status")}
         enabled = {"ipu@2400000", "ldb", "lvds-channel@0", "pwm@2084000", "spi@2010000",
-                   I2C1, AUDMUX, SSI2, SSI3, FEC, UART2, I2C2, USB_H1, USB_OTG}
+                   I2C1, AUDMUX, SSI2, SSI3, FEC, UART2, I2C2, USB_H1, USB_OTG, *GPUS}
         self.assertEqual(changed, enabled)
         for name in sorted(enabled):
             with self.subTest(node=name):
@@ -410,15 +489,11 @@ class TestPeripheralsTree(CompiledTrees):
         self.assertEqual(parents.get(self.clock_id("IMX6QDL_CLK_LDB_DI0_SEL")),
                          self.clock_id("IMX6QDL_CLK_PLL5_VIDEO_DIV"))
 
-    def test_gpu_vpu_and_pu_power_stay_off(self) -> None:
+    def test_vpu_stays_off_and_cpu_operating_points_stay_deleted(self) -> None:
         tree = self.peripherals
-        for name in ("gpu@130000", "gpu@134000", "gpu@2204000", "vpu@2040000"):
-            with self.subTest(node=name):
-                node = tree.named(name)
-                self.assertEqual(node.string("status"), "disabled")
-                self.assertNotIn("power-domains", node.props)
-        self.assertFalse(tree.has("power-domain@1"))
-        self.assertFalse(tree.has("regulator-vddpu"))
+        vpu = tree.named(VPU)
+        self.assertEqual(vpu.string("status"), "disabled")
+        self.assertNotIn("power-domains", vpu.props)
         for index in range(4):
             with self.subTest(cpu=index):
                 props = tree.named(f"cpu@{index}").props
@@ -886,7 +961,7 @@ class TestDjsUsb(AudioWiring):
         tree = self.peripherals
         bus = tree.named(I2C2)
         self.assertTrue(tree.available(bus))
-        self.assertEqual(sorted(bus.children), ["usb-hub@2c"])
+        self.assertEqual(sorted(bus.children), ["pfuze100@8", "usb-hub@2c"])
         hub = bus.children["usb-hub@2c"]
         self.assertTrue(tree.available(hub))
         self.assertEqual(hub.strings("compatible"), ["microchip,usb2512b"])

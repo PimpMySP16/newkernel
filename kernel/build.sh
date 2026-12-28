@@ -53,17 +53,20 @@ case "$SP16_KCONFIG" in
 esac
 SP16_DTS=imx6q-toraiz-sp16.dts
 DJS_DTS=imx6q-djs1000.dts
+DJS_DTSI=imx6q-djs1000.dtsi
 DJS_PERIPHERALS_DTS=imx6q-djs1000-peripherals.dts
 SHARED_DTSI=imx6q-pioneer-sampler.dtsi
 PANEL_DTSI=imx6q-pioneer-cwx4352.dtsi
 AUDIO_DTSI=imx6q-pioneer-audio.dtsi
 MIDI_DTSI=imx6q-pioneer-midi.dtsi
+POWER_DTSI=imx6q-pioneer-power.dtsi
 PATCH_SERIES="$SCRIPT_DIR/patches/series"
 
 for req in "$LOCK_FILE" "$CONFIG_FRAGMENT" "$SCRIPT_DIR/dts/$SP16_DTS" \
   "$SCRIPT_DIR/dts/$DJS_DTS" "$SCRIPT_DIR/dts/$DJS_PERIPHERALS_DTS" \
   "$SCRIPT_DIR/dts/$SHARED_DTSI" "$SCRIPT_DIR/dts/$PANEL_DTSI" \
-  "$SCRIPT_DIR/dts/$AUDIO_DTSI" "$SCRIPT_DIR/dts/$MIDI_DTSI" "$PATCH_SERIES"; do
+  "$SCRIPT_DIR/dts/$AUDIO_DTSI" "$SCRIPT_DIR/dts/$MIDI_DTSI" \
+  "$SCRIPT_DIR/dts/$POWER_DTSI" "$SCRIPT_DIR/dts/$DJS_DTSI" "$PATCH_SERIES"; do
   if [ ! -f "$req" ]; then
     echo "error: required kernel artifact missing: $req" >&2
     exit 1
@@ -202,7 +205,8 @@ fi
 cp "$SCRIPT_DIR/dts/$SP16_DTS" "$SCRIPT_DIR/dts/$DJS_DTS" \
   "$SCRIPT_DIR/dts/$DJS_PERIPHERALS_DTS" "$SCRIPT_DIR/dts/$SHARED_DTSI" \
   "$SCRIPT_DIR/dts/$PANEL_DTSI" "$SCRIPT_DIR/dts/$AUDIO_DTSI" \
-  "$SCRIPT_DIR/dts/$MIDI_DTSI" "$DTS_TARGET_DIR/"
+  "$SCRIPT_DIR/dts/$MIDI_DTSI" "$SCRIPT_DIR/dts/$POWER_DTSI" \
+  "$SCRIPT_DIR/dts/$DJS_DTSI" "$DTS_TARGET_DIR/"
 
 INITRAMFS_CPIO=""
 if [ "$DTB_ONLY" = "0" ] && [ "$SKIP_INITRAMFS" != "1" ]; then
