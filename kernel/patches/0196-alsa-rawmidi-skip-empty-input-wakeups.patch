@@ -12,6 +12,10 @@ taking the lock and publish the byte write position once. Construct
 timestamped frames in the ring under the same lock, clearing reserved
 bytes and padding on every use. No batching or threshold change.
 
+A file keeps its input and output streams until release. Reuse both
+pointers across the poll callbacks, including the rescan after wake.
+Register both queues before checking readiness under the stream locks.
+
 ---
 --- a/sound/core/rawmidi.c
 +++ b/sound/core/rawmidi.c
@@ -125,3 +129,49 @@ bytes and padding on every use. No batching or threshold change.
  	}
  	return result;
  }
+@@ -1693,29 +1706,22 @@
+ 
+ static __poll_t snd_rawmidi_poll(struct file *file, poll_table *wait)
+ {
+-	struct snd_rawmidi_file *rfile;
+-	struct snd_rawmidi_runtime *runtime;
+-	__poll_t mask;
+-
+-	rfile = file->private_data;
+-	if (rfile->input != NULL) {
+-		runtime = rfile->input->runtime;
+-		snd_rawmidi_input_trigger(rfile->input, 1);
+-		poll_wait(file, &runtime->sleep, wait);
+-	}
+-	if (rfile->output != NULL) {
+-		runtime = rfile->output->runtime;
+-		poll_wait(file, &runtime->sleep, wait);
+-	}
+-	mask = 0;
+-	if (rfile->input != NULL) {
+-		if (snd_rawmidi_ready(rfile->input))
+-			mask |= EPOLLIN | EPOLLRDNORM;
+-	}
+-	if (rfile->output != NULL) {
+-		if (snd_rawmidi_ready(rfile->output))
+-			mask |= EPOLLOUT | EPOLLWRNORM;
+-	}
++	struct snd_rawmidi_file *rfile = file->private_data;
++	struct snd_rawmidi_substream *input = rfile->input;
++	struct snd_rawmidi_substream *output = rfile->output;
++	__poll_t mask = 0;
++
++	if (input) {
++		snd_rawmidi_input_trigger(input, 1);
++		poll_wait(file, &input->runtime->sleep, wait);
++	}
++	if (output)
++		poll_wait(file, &output->runtime->sleep, wait);
++
++	if (input && snd_rawmidi_ready(input))
++		mask |= EPOLLIN | EPOLLRDNORM;
++	if (output && snd_rawmidi_ready(output))
++		mask |= EPOLLOUT | EPOLLWRNORM;
+ 	return mask;
+ }
+ 
