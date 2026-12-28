@@ -10,13 +10,13 @@ Houses all target kernel configuration, Device Tree sources, pinned upstream ref
 The build makes one zImage and appends each board's tree to it: `zImage-sp16-dtb` and `zImage-djs1000-dtb`.
 [`check-board-image.py`](../tools/check-board-image.py) checks them. The release bundle holds only the SP-16 one.
 `zImage-djs1000-dtb` takes the diagnostic tree. `zImage-djs1000-peripherals-dtb` is the one that starts apps.
-Its [DJS-1000 tree](dts/imx6q-djs1000-peripherals.dts) enables the screen, touch strip, audio, Ethernet, USB and DIN MIDI.
+Its [DJS-1000 tree](dts/imx6q-djs1000-peripherals.dts) enables the screen, GPU, touch strip, audio, Ethernet, USB and DIN MIDI.
 A guided check ran on it on one unit.
 The [DJS-1000 diagnostic boot](../docs/01-bringup/DJS1000-DIAGNOSTIC.md) runs in QEMU.
 The [launcher](../bootmenu-app/README.md#djs-1000) starts them from a bundle built for the unit.
 
 The [shared include](dts/imx6q-pioneer-sampler.dtsi) describes matching pin assignments
-and bus settings. Each board enables its own controllers. Keep power, DMA policy, clock
+and bus settings. Each board enables its own controllers. Keep DMA policy, clock
 routing and memory reservations in the board files.
 
 | Interface | [SP-16](dts/imx6q-toraiz-sp16.dts) | [DJS-1000](dts/imx6q-djs1000.dts) |
@@ -27,7 +27,7 @@ routing and memory reservations in the board files.
 | DIN MIDI | [Shared wiring](dts/imx6q-pioneer-midi.dtsi) on UART2 with a THRU gate | The same wiring. |
 | Display | [Shared panel](dts/imx6q-pioneer-cwx4352.dtsi) on LVDS0, PWM2 backlight | The same panel and PWM. A constant-current driver adds an enable line and four select lines. |
 | Audio | [Shared wiring](dts/imx6q-pioneer-audio.dtsi) on SSI2 and SSI3 from 45.1584 MHz. AUD4 drives the multichannel DAC. | The same wiring from 22.5792 MHz. SSI3 feeds the master output. The backlight uses an AUD4 pad, so AUD4 stays off. |
-| Power | The board sets its own regulator and clock sequence. | Matching PMIC hardware does not establish safe voltages or startup timing. |
+| Power and GPU | [Shared rails and GPU](dts/imx6q-pioneer-power.dtsi) on a PFUZE100, with the GPU supply gated as stock does | The same rails, read on a unit. The diagnostic tree leaves the GPU and its supply alone. |
 
 ## Responsibilities
 - **Pinned Upstream (`upstream-ref.lock.json`):** Locks upstream `kernel.org` `6.12.y` (`6.12.120`) LTS series, architecture, and fragment/DTS pointers without vendoring kernel source trees (`kernel/build.sh` always applies `patches/series` cleanly even on cached source trees).

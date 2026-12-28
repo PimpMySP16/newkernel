@@ -1277,7 +1277,7 @@ class TestWave4ConfigAndDtsWave7BContract(unittest.TestCase):
 
         self.assertEqual(parsed.get("CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED"), "y")
 
-    def test_dts_wave7b_ethphy1_ldo_bypass_gpc_clks_and_chosen(self) -> None:
+    def test_dts_wave7b_ethphy1_clks_and_chosen(self) -> None:
         dts_path = KERNEL_DIR / "dts" / "imx6q-toraiz-sp16.dts"
         self.assertTrue(dts_path.is_file(), f"Missing {dts_path}")
         dts_text = dts_path.read_text(encoding="utf-8")
@@ -1299,25 +1299,6 @@ class TestWave4ConfigAndDtsWave7BContract(unittest.TestCase):
         self.assertIn("reset-assert-us = <10000>;", ethphy1_block)
         self.assertIn("reset-deassert-us = <1000>;", ethphy1_block)
         self.assertNotIn("interrupts", ethphy1_block)
-
-        pmic_block = extract_dts_block(dts_text, "pmic: pfuze100@8 {")
-        regs_block = extract_dts_block(pmic_block, "regulators {")
-        for rail in ("sw1a_reg: sw1ab {", "sw1c_reg: sw1c {"):
-            rail_block = extract_dts_block(regs_block, rail)
-            min_line = next(
-                ln for ln in rail_block.splitlines() if "regulator-min-microvolt" in ln
-            )
-            max_line = next(
-                ln for ln in rail_block.splitlines() if "regulator-max-microvolt" in ln
-            )
-            self.assertEqual(parse_dts_cells(min_line), [1250000])
-            self.assertEqual(parse_dts_cells(max_line), [1250000])
-
-        # PR #28/#36: pd_pu is restored (no /delete-node/) and gated as stock
-        # (pioneer,stock-gating, patch 0019); see tests/test_board_gpu_power.py.
-        self.assertNotRegex(dts_text, r"/delete-node/\s+power-domain@1\s*;")
-        pd_pu_block = extract_dts_block(dts_text, "&pd_pu {")
-        self.assertIn("pioneer,stock-gating;", pd_pu_block)
 
         clks_block = extract_dts_block(dts_text, "&clks {")
         clks_match = re.search(r"assigned-clocks\s*=\s*([^;]+);", clks_block, re.S)
