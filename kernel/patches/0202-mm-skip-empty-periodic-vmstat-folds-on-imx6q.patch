@@ -1,0 +1,52 @@
+Subject: mm: skip empty periodic vmstat folds on i.MX6Q
+
+In the ARM guest the periodic worker ran before the MIDI reader
+resumed in 23 of 26 poll and epoll deliveries taking at least 10500
+instructions. Even with no changes to publish it exchanged every
+counter and scanned two empty arrays.
+
+Reuse the shepherd's test for pending deltas. Keep the ordinary
+refresh for nonempty counters, explicit requests and NUMA. Preserve
+pageset decay, rescheduling points and the original rearm decision
+when only pagesets need work. No counter is cleared by the test.
+
+---
+--- a/mm/vmstat.c
++++ b/mm/vmstat.c
+@@ -2000,9 +2000,35 @@
+ }
+ #endif /* CONFIG_PROC_FS */
+ 
++static bool need_update(int cpu);
++
++static bool vmstat_refresh_periodic(void)
++{
++	struct zone *zone;
++	bool changed = false;
++
++	/*
++	 * An idle CPU can still have a periodic update queued to decay
++	 * its pagesets. Avoid exchanging and folding an entire array of
++	 * zero deltas on i.MX6Q. As in quiet_vmstat(), an interrupt that
++	 * adds a delta after the check leaves it for the next refresh.
++	 * The shepherd also checks CPUs whose worker stopped rearming.
++	 */
++	if (!IS_ENABLED(CONFIG_SOC_IMX6Q) || IS_ENABLED(CONFIG_NUMA) ||
++	    need_update(smp_processor_id()))
++		return refresh_cpu_vm_stats(true);
++
++	for_each_populated_zone(zone) {
++		cond_resched();
++		if (decay_pcp_high(zone, this_cpu_ptr(zone->per_cpu_pageset)))
++			changed = true;
++	}
++	return changed;
++}
++
+ static void vmstat_update(struct work_struct *w)
+ {
+-	if (refresh_cpu_vm_stats(true)) {
++	if (vmstat_refresh_periodic()) {
+ 		/*
+ 		 * Counters were updated so we expect more updates
+ 		 * to occur in the future. Keep on running the
