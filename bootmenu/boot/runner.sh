@@ -122,7 +122,7 @@ run_app() {
   case "$E16_ID" in sp16app*) ;; *) $S/bin/ember16boot screen-off 2>/dev/null;; esac
   state "app $E16_ID"
   (
-    cd "$E16_DIR" 2>/dev/null || cd /tmp
+    cd "$E16_DIR" 2>/dev/null || cd /tmp || exit 1
     export BOOTMENU_STICK="$F" BOOTMENU_APP_ID="$E16_ID" BOOTMENU_APP_DIR="$E16_DIR" BOOTMENU_UNIT=sp16 HOME="$DATA_DIR"
     [ -n "$DISPLAY" ] || export DISPLAY=:0
     # the power-off handoff: an app that cannot cut the power itself saves, creates this file and exits with 76
@@ -139,7 +139,7 @@ run_app() {
       echo "$E16_ENV" | while IFS= read -r l; do echo "$l"; done > $S/env.$$
       while IFS= read -r l; do
         l=$(echo "$l" | sed "s#\${STICK}#$F#g; s#\${APP_DIR}#$E16_DIR#g")
-        case "$l" in *=*) export "$l";; esac
+        case "$l" in *=*) export "${l?}";; esac
       done < $S/env.$$; rm -f $S/env.$$
     fi
     # preload= (e.g. STOCK + CAPTURE's libsp16tap.so): copied to RAM, loaded first
@@ -255,7 +255,9 @@ if [ "$up" -lt 120 ]; then
   say "boot (uptime ${up}s): waiting for the official software to take the panel"
   i=0; first=1
   while [ $i -lt 60 ]; do
-    for p in $(stock_pids); do ls -l /proc/$p/fd 2>/dev/null | grep -q subucom_spi0 && i=99; done
+    # Match the target of a numbered /proc descriptor, never a filename.
+    # shellcheck disable=SC2010
+    for p in $(stock_pids); do ls -l "/proc/$p/fd" 2>/dev/null | grep -q subucom_spi0 && i=99; done
     [ $i -ge 99 ] && break; first=0; sleep 1; i=$((i+1))
   done
   # held already at the first look (the eMMC hook starts us 3 s after stock took the panel): no extra second of the

@@ -25,6 +25,7 @@ chmod 755 "$IMG"/*
 fresh() {
   stop_all
   rm -rf "$P" "$EM" "$T" "$F"; mkdir -p "$P" "$EM" "$T" "$F"
+  echo '/root/pdj/decrypt_autoexec.sh /mnt/emmc/sp16boot &' > "$W/apl_start"      # a unit with the hook
   echo "${1:-20}.50 1.00" > "$P/uptime"
   printf 'rootfs / rootfs rw 0 0\n/dev/mmcblk0p1 %s vfat rw,noatime 0 0\n/dev/sda1 %s vfat rw 0 0\n' "$EM" "$F" > "$P/mounts"
 }
@@ -47,7 +48,7 @@ stop_all() {
 # plug [folder]: what decrypt_autoexec.sh does, with short test bounds; RET = seconds until it returned
 plug() {
   t0=$(date +%s)
-  ( cd "$IMG" && E16B_PROC=$P E16B_EMMC=$EM E16B_TMP=$T E16B_MOUNT_UPTIME=${MU:-25} E16B_PANEL_WAIT=${PW:-3} \
+  ( cd "$IMG" && E16B_PROC=$P E16B_EMMC=$EM E16B_TMP=$T E16B_APL=$W/apl_start E16B_MOUNT_UPTIME=${MU:-25} E16B_PANEL_WAIT=${PW:-3} \
       E16B_GRACE=${GR:-2} E16B_INFLIGHT=${IF:-5} E16B_LATE=${LATE:-150} sh ./autoexec.sh "${1:-$F}" )
   RET=$(( $(date +%s) - t0 ))
 }
@@ -63,13 +64,13 @@ logs() { grep -q "$1" "$F/bootmenu.log" 2>/dev/null; }
 
 # 1. no eMMC install: the stick session, as today
 fresh; plug; settle 10
-check "no eMMC install: returns to udev at once" '[ $RET -le 1 ]'
+check "no eMMC install: returns to udev at once" "[ $RET -le 1 ]"
 check "no eMMC install: the stick session" '[ "$(started)" = "$F" ] && logs "no eMMC install: stick session"'
 check "no eMMC install: the stick's files in the session stage, the waiter's copy gone" '[ -f $S/bin/ember16boot ] && [ "$(cat $S/usb.path)" = "$F" ] && [ ! -d $T/bootmenu.stick ]'
 
 # 2. eMMC install, bootfail 0: the stick steps aside, the hook's session runs
 fresh; install_emmc 0; stock; emmc_session 3; plug
-check "eMMC install: returns to udev at once" '[ $RET -le 1 ]'
+check "eMMC install: returns to udev at once" "[ $RET -le 1 ]"
 ( sleep 1; ln -sf /dev/subucom_spi0 "$P/701/fd/9" ) &
 settle 20
 check "eMMC install: the step-aside line" 'logs "eMMC install (bootfail 0): eMMC first, stick session not started"'
@@ -99,7 +100,7 @@ check "bootfail 3 after stock, the hook ran: the stick steps aside" '[ "$(starte
 # 4. eMMC install but the hook never comes (old or broken eMMC image): the stick after the bound
 fresh; install_emmc 1; stock; t0=$(date +%s); plug; settle 25; t=$(( $(date +%s) - t0 ))
 check "hook never comes: the stick session after the bound" '[ "$(started)" = "$F" ] && logs "starting the stick session after all"'
-check "hook never comes: not before panel wait + grace (3 + 2 s)" '[ $t -ge 5 ]'
+check "hook never comes: not before panel wait + grace (3 + 2 s)" "[ $t -ge 5 ]"
 fresh; install_emmc 0; stock; ( sleep 1; ln -sf /dev/subucom_spi0 "$P/701/fd/9" ) & plug; settle 20
 check "panel opens, no session within the grace: the stick" '[ "$(started)" = "$F" ]'
 
@@ -136,6 +137,13 @@ check "re-plug: exactly one session" '[ "$(started)" = "$F" ]'
 # 11. the stick pulled while the waiter waits: no session
 fresh; install_emmc 0; stock; plug; sleep 1; rm -rf "$F"; settle 25
 check "stick pulled during the wait: no session" '[ -z "$(started)" ]'
+
+# 12. an eMMC install on a unit without the hook (INSTALLED, ONE STEP LEFT): no eMMC session can come -> no wait
+within_ten_seconds() { [ "$t" -le 10 ]; }
+fresh; install_emmc; echo './EP085_Main_R' > "$W/apl_start"; t0=$(date +%s); plug; settle 25; t=$(( $(date +%s) - t0 ))
+check "no hook in the start script: the stick session at once" '[ "$(started)" = "$F" ] && logs "start script does not start it: stick session" && within_ten_seconds'
+fresh; install_emmc; rm -f "$W/apl_start"; stock panel; emmc_session 1; plug; settle 20
+check "no start script there: eMMC first, as before" '[ "$(started)" = emmc ] && logs "eMMC first"'
 
 stop_all
 echo "bootorder_test: $PASS passed, $FAILS failed"

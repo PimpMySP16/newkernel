@@ -22,6 +22,7 @@ check() { if eval "$2"; then PASS=$((PASS+1)); else FAILS=$((FAILS+1)); echo "FA
 elf() { mkdir -p "$(dirname "$1")"; printf '\177ELF\001\001\001\000\000\000\000\000\000\000\000\000\002\000\050\000' > "$1"; }
 sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
 same() { diff -r "$1" "$2" > /dev/null 2>&1; }
+edit_ini() { sed -i.bak "$1" "$2" && rm -f "$2.bak"; }
 ver() { sed -n 's/^version=//p' "$1/app.ini" 2>/dev/null; }
 
 U=$W/usb; E=$W/emmc; I=$E/sp16boot
@@ -50,6 +51,9 @@ outside() {   # a fingerprint of everything outside apps/<ember|k612|foreign>, k
 echo "the menu" > "$U/autoexec.bin"; echo 5 > "$U/bootmenu.version"      # (a 6.12 app takes them along: checked apart, below)
 BEFORE=$(outside)
 FOREIGN=$(sha "$I/apps/foreign/notes.txt")
+foreign_intact() { [ "$(sha "$I/apps/foreign/notes.txt")" = "$FOREIGN" ]; }
+outside_intact() { [ "$(outside)" = "$BEFORE" ]; }
+mount_refused() { [ "$r" = "The internal storage is not ready (not mounted)." ]; }
 
 # 1. SHA-256 against shasum
 check "sha256 = shasum -a 256" '[ "$("$B" sha256 "$U/apps/ember/bin/data.bin" 2>/dev/null)" = "$(sha "$U/apps/ember/bin/data.bin")" ]'
@@ -80,7 +84,7 @@ stick --keys "push" || true
 check "same version number, different files: UPDATE offered" 'grep -q "actions RUN FROM USB / UPDATE FROM USB / BACK | SAME VERSION NUMBER (1.1.1), DIFFERENT FILES" $W/m.err'
 # 5. UPDATE to 1.1.2
 cp -R "$I/apps/ember" "$W/ember-1.1.1"
-sed -i '' 's/1.1.1/1.1.2/' "$U/apps/ember/app.ini"
+edit_ini 's/1.1.1/1.1.2/' "$U/apps/ember/app.ini"
 stick --keys "push" || true
 check "a newer version: UPDATE FROM USB with both versions" 'grep -q "UPDATE FROM USB / BACK | INTERNAL 1.1.1   ->   USB STICK 1.1.2" $W/m.err'
 stick --keys "push,down,push" || true
@@ -104,7 +108,7 @@ stick --keys "down,down,play" || true   # rows: EMBER16 (stick), EMBER16 (intern
 check "PLAY on a stick app in the stick session starts it" '[ "$(chosen)" = k612 ]'
 
 # 8. out of space (the copy is ~3 MB + the 20 MB margin)
-sed -i '' 's/1.1.2/1.1.3/' "$U/apps/ember/app.ini"
+edit_ini 's/1.1.2/1.1.3/' "$U/apps/ember/app.ini"
 r=$(E16_TEST_FREE_MB=12 "$B" install --internal "$I" --from "$U/apps/ember" ember 2>/dev/null) || true
 check "out of space: a plain message" '[ "$r" = "Not enough space: needs 23 MB, 12 MB free." ]'
 check "out of space: nothing changed" 'same $W/ember-1.1.2 $I/apps/ember && [ ! -e $I/.install/ember.new ]'
@@ -142,7 +146,7 @@ check "recovery after a cut rollback: the current version back, its backup kept"
 # 13. a folder without app.ini is not ours: never replaced or deleted
 mkdir -p "$U/apps/foreign"; elf "$U/apps/foreign/foreign"; printf 'name=FOREIGN\n' > "$U/apps/foreign/app.ini"
 r=$("$B" install --internal "$I" --from "$U/apps/foreign" foreign 2>/dev/null) || true
-check "install over a folder without app.ini: refused" 'echo "$r" | grep -q "has no app.ini: it is not an app folder, so it was left alone" && [ "$(sha $I/apps/foreign/notes.txt)" = $FOREIGN ] && [ ! -e $I/apps/foreign/app.ini ]'
+check "install over a folder without app.ini: refused" 'echo "$r" | grep -q "has no app.ini: it is not an app folder, so it was left alone" && foreign_intact && [ ! -e $I/apps/foreign/app.ini ]'
 r=$("$B" remove --internal "$I" foreign 2>/dev/null) || true
 check "remove of a folder without app.ini: refused" 'echo "$r" | grep -q "left alone" && [ -f $I/apps/foreign/notes.txt ]'
 stick --keys "down,down,push" || true
@@ -183,20 +187,20 @@ check "a stick copied on a Mac installs, without the Mac's own files" '"$B" inst
 rm -f "$U/kernel/._zImage-sp16-dtb.sha256" "$U/apps/k612/._run.sh" "$U/apps/k612/.DS_Store"
 echo "kept" > "$I/kernel/notes.txt"; cp -R "$I/kernel" "$W/kernel-1"
 head -c 700000 /dev/urandom > "$U/kernel/zImage-sp16-dtb"; echo "$(sha "$U/kernel/zImage-sp16-dtb")  zImage-sp16-dtb" > "$U/kernel/zImage-sp16-dtb.sha256"
-sed -i '' 's/0.5/0.6/' "$U/apps/k612/app.ini"
+edit_ini 's/0.5/0.6/' "$U/apps/k612/app.ini"
 stick --keys "down,push,down,push,down,push" || true
 check "APP ONLY: the kernel untouched" 'same $W/kernel-1 $I/kernel && [ "$(ver $I/apps/k612)" = 0.6 ]'
-sed -i '' 's/0.6/0.7/' "$U/apps/k612/app.ini"
+edit_ini 's/0.6/0.7/' "$U/apps/k612/app.ini"
 stick --keys "down,push,down,push,push" || true
 check "kernel update: new image in, notes.txt kept, the old kernel as .install/@kernel.prev" '[ "$(sha $I/kernel/zImage-sp16-dtb)" = "$(sha $U/kernel/zImage-sp16-dtb)" ] && [ -f $I/kernel/notes.txt ] && same $W/kernel-1 "$I/.install/@kernel.prev"'
 head -c 700000 /dev/urandom > "$U/kernel/zImage-sp16-dtb"   # its .sha256 is now wrong
-sed -i '' 's/0.7/0.8/' "$U/apps/k612/app.ini"; cp -R "$I/kernel" "$W/kernel-2"; cp -R "$I/apps/k612" "$W/k612-07"
+edit_ini 's/0.7/0.8/' "$U/apps/k612/app.ini"; cp -R "$I/kernel" "$W/kernel-2"; cp -R "$I/apps/k612" "$W/k612-07"
 r=$("$B" install --internal "$I" --from "$U/apps/k612" --kernel "$U/kernel" k612 2>/dev/null) || true
 check "a kernel that fails its .sha256: nothing changed (app and kernel)" 'echo "$r" | grep -q "zImage-sp16-dtb does not match its .sha256" && same $W/kernel-2 $I/kernel && same $W/k612-07 $I/apps/k612'
 
 # 16. the internal storage not mounted
 r=$(E16_TEST_NOT_MOUNTED=1 "$B" install --internal "$I" --from "$U/apps/ember" ember 2>/dev/null) || true
-check "not mounted: refused with a plain message" '[ "$r" = "The internal storage is not ready (not mounted)." ] && [ ! -e $I/apps/ember ]'
+check "not mounted: refused with a plain message" 'mount_refused && [ ! -e $I/apps/ember ]'
 
 # 17. touch and pads; the 5 s countdown never fires on an action screen
 stick --keys "tap:400:120,tap:400:286" || true
@@ -211,7 +215,7 @@ rm -f "$U/bootmenu.last" "$U/bootmenu.conf"
 check "without --internal: PUSH starts at once (as before)" '"$B" menu --folder "$U" --choice "$W/m.sh" --always-menu --keys "push" 2>/dev/null; [ "$(chosen)" = ember ]'
 
 # 18. nothing outside apps/<id>, kernel/, .install/ changed
-check "user data, other apps, PIONEER DJ SAMPLER untouched" '[ "$(outside)" = "$BEFORE" ]'
+check "user data, other apps, PIONEER DJ SAMPLER untouched" 'outside_intact'
 
 echo "boot_install_test: $PASS passed, $FAILS failed"
 [ $FAILS = 0 ]

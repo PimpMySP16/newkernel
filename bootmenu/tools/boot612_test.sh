@@ -57,8 +57,8 @@ mkdir -p "$F/apps/noexe612"; printf 'kernel=6.12\nexe=missing\n' > "$F/apps/noex
 # a hard-float 6.12 program is fine (not checked on stock)
 mkdir -p "$F/apps/hf612"; printf 'X' > "$F/apps/hf612/hf612"; printf 'name=HARD FLOAT\nkernel=6.12\n' > "$F/apps/hf612/app.ini"
 
-"$B" list --folder "$F" > "$W/list.txt" 2> "$W/list.err"
 L=$W/list.txt
+"$B" list --folder "$F" > "$L" 2> "$W/list.err"
 check "EMBER16 first (default), kernel stock, version" 'head -1 $L | grep -q "^sp16app@stick	EMBER16	.*/sp16app	stock	1.1.1$"'
 check "plain ELF without app.ini listed" 'grep -q "^plainelf@stick	plainelf	.*	stock	$" $L'
 check "folder with neither skipped" '! grep -q "^empty@" $L && grep -q "skip empty" $W/list.err'
@@ -84,10 +84,10 @@ rm -f "$F/bootmenu.last"
 check "resolve --no-last leaves bootmenu.last alone" '[ ! -f $F/bootmenu.last ]'
 ( . "$W/c.sh"; [ "$E16_KERNEL" = 6.12 ] && [ "$E16_SCRIPT" = 1 ] && [ "$E16_CMDLINE" = maxcpus=1 ] && [ "$E16_VERSION" = 0.3 ] \
   && [ "$E16_NEEDS" = network,panel ] && [ "$E16_ID" = live612 ] && [ "$E16_DATA" = none ] ) && r=0 || r=1
-check "6.12 choice fields" '[ $r = 0 ]'
+check "6.12 choice fields" "[ $r = 0 ]"
 "$B" resolve --folder "$F" --choice "$W/c.sh" sp16app 2>/dev/null
 ( . "$W/c.sh"; [ "$E16_KERNEL" = stock ] && [ "$E16_SCRIPT" = 0 ] && [ -z "$E16_IMAGE" ] && [ "$E16_DATA" = data/sp16app ] ) && r=0 || r=1
-check "stock choice writes E16_KERNEL=stock (no stale 6.12)" '[ $r = 0 ]'
+check "stock choice writes E16_KERNEL=stock (no stale 6.12)" "[ $r = 0 ]"
 mkdir -p "$F/sp16app-data"; "$B" resolve --no-last --folder "$F" --choice "$W/c.sh" sp16app 2>/dev/null
 check "no data=: an existing <id>-data folder is kept" 'grep -q "^E16_DATA='"'"'sp16app-data'"'"'" $W/c.sh'
 mkdir -p "$F/data/sp16app"; "$B" resolve --no-last --folder "$F" --choice "$W/c.sh" sp16app 2>/dev/null

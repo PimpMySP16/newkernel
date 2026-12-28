@@ -19,6 +19,7 @@ mkunit() {
   echo ${MA}5E:10:AA:01 > "$R/sys/class/net/eth0/address"
   for c in 0 1 2 3; do mkdir -p "$R/sys/devices/system/cpu/cpu$c"; echo 1 > "$R/sys/devices/system/cpu/cpu$c/online"; done
   echo 0-3 > "$R/sys/devices/system/cpu/online"
+  mkdir -p "$R/sys/class/ubi/ubi7" "$R/sys/class/ubi/ubi7_0" "$R/sys/class/ubi/ubi11" "$R/sys/class/ubi/ubi11_0"; echo 1 > "$R/sys/class/ubi/version"
   cat > "$R/proc/mounts" <<EOF
 rootfs / rootfs rw 0 0
 ubi7:data /root/data ubifs rw,relatime 0 0
@@ -59,7 +60,7 @@ mkunit
 
 # 1. dry run: every check passes, the insmod line is printed, nothing is changed
 run $LA --dry-run --log "$W/session.log"
-check "dry run rc 0" '[ $RC = 0 ]'
+check "dry run rc 0" "[ $RC = 0 ]"
 check "insmod line printed" 'grep -q "insmod .*kexec_ram.ko image_path=.*/zImage-sp16-dtb atags_addr=0 \"cmdline=\\\\\"nohz_full=3 rcu_nocbs=3 panic=10 sp16_ip=192.0.2.30/24 fec.macaddr=0x02,0x00,0x5e,0x10,0xaa,0x01 sp16_app=live612 sp16_source=emmc sp16_folder=sp16boot sp16_contract=0.2\\\\\"\" wdt_timeout_sec=60" $W/out'
 check "holders listed (watcher, udhcpc; not Xfbdev)" 'grep -q "on /mnt/emmc now: 4001 sh 4002 udhcpc" $W/out && ! grep -q Xfbdev $W/out'
 check "mapped library on the stick found" 'grep -q "on /media/usb1/sda1 now: 4004 player" $W/out'
@@ -120,6 +121,19 @@ printf 'parm=fb_handover:copy fb1\n' >> $FS/kernel/kexec_ram.ko; sha "$FS/kernel
 run $LA --dry-run --splash $FS/apps/live612/splash.bmp; check "a loader with fb_handover and a splash: fb_handover=1" 'grep -q "wdt_timeout_sec=60 fb_handover=1" $W/out'
 run $LA --dry-run; check "a loader with fb_handover, no splash: not passed" '! grep -q "fb_handover=1" $W/out'
 cp $W/ko.bak $FS/kernel/kexec_ram.ko; cp $W/ko.sha2 $FS/kernel/kexec_ram.ko.sha256
+# a loader that holds the internal flash refuses the jump without the number of attached UBI devices
+check "old loader (no ubi_devices): not passed" '! grep -q "ubi_devices" $W/out'
+printf 'parm=ubi_devices:Number of attached UBI devices\n' >> $FS/kernel/kexec_ram.ko; sha "$FS/kernel/kexec_ram.ko" > "$FS/kernel/kexec_ram.ko.sha256"
+run $LA --dry-run; check "a loader with ubi_devices: the devices are counted, not their volumes" '[ $RC = 0 ] && grep -q "wdt_timeout_sec=60 ubi_devices=2$" $W/out'
+rm -f $W/insmod.args $W/shm/ember16-k612/launch.log; cp $R/proc/mounts $W/m2; sed 's/ vfat rw,/ vfat ro,/' $W/m2 > $R/proc/mounts; echo 0 > $R/sys/devices/system/cpu/online
+run env E16K_FAKE=1 $LA; check "a loader with ubi_devices: the jump gets the number too" 'grep -q "would run: .*insmod .* wdt_timeout_sec=60 ubi_devices=2$" $W/shm/ember16-k612/launch.log'
+cp $W/m2 $R/proc/mounts; echo 0-3 > $R/sys/devices/system/cpu/online
+printf 'parm=fb_handover:copy fb1\n' >> $FS/kernel/kexec_ram.ko; sha "$FS/kernel/kexec_ram.ko" > "$FS/kernel/kexec_ram.ko.sha256"
+run $LA --dry-run --splash $FS/apps/live612/splash.bmp; check "a loader with both: both are passed" 'grep -q "wdt_timeout_sec=60 ubi_devices=2 fb_handover=1$" $W/out'
+mv $R/sys/class/ubi $R/sys/class/ubi.away
+rm -f $W/shm/ember16-k612/launch.log; run env E16K_FAKE=1 $LA; check "no UBI device found: refused before anything is done" '[ $RC = 1 ] && grep -q "ABORT: no UBI device" $W/shm/ember16-k612/launch.log && ! grep -q "would " $W/shm/ember16-k612/launch.log'
+mv $R/sys/class/ubi.away $R/sys/class/ubi
+cp $W/ko.bak $FS/kernel/kexec_ram.ko; cp $W/ko.sha2 $FS/kernel/kexec_ram.ko.sha256
 run $LA --dry-run --splash /elsewhere/x.bmp; check "a splash outside the session folder is not passed" '! grep -q "sp16_splash=" $W/out'
 run $LA --dry-run --image ../../kernel/zImage-sp16-dtb; check "image=.. refused" '[ $RC = 1 ] && grep -q "not allowed" $W/out'
 mkdir -p $FS/apps/live612/k; cp $FS/kernel/zImage-sp16-dtb $FS/apps/live612/k/zImage-mine
@@ -136,7 +150,7 @@ run $LA --dry-run; check "dry run: bootfail 1 (this boot only) would be put back
 rm -f $W/shm/ember16-k612/launch.log
 run env E16K_FAKE=1 $LA; check "fake run: bootfail 1 only logged (would write 0), no wait" 'grep -q "would write 0 > $W/bootfail" $W/shm/ember16-k612/launch.log && ! grep -q "waiting for the boot counter" $W/shm/ember16-k612/launch.log && [ "$(cat $W/bootfail)" = 1 ]'
 n_bf=$(grep -n "would write 0 > $W/bootfail" $W/shm/ember16-k612/launch.log | cut -d: -f1); n_ram=$(grep -n "kernel files in RAM" $W/shm/ember16-k612/launch.log | cut -d: -f1); n_td=$(grep -n "teardown begins" $W/shm/ember16-k612/launch.log | cut -d: -f1)
-check "fake run: the counter write comes after the checks and the RAM copy, before the teardown" '[ -n "$n_bf" ] && [ "$n_ram" -lt "$n_bf" ] && [ "$n_bf" -lt "$n_td" ]'
+if [ -n "$n_bf" ] && [ "$n_ram" -lt "$n_bf" ] && [ "$n_bf" -lt "$n_td" ]; then ok; else bad "fake run: the counter write comes after the checks and the RAM copy, before the teardown"; fi
 # a check that fails (/root/data still bound: nothing touched) leaves the counter as it was
 echo "/dev/mmcblk0p1 /root/data vfat rw 0 0" >> $R/proc/mounts
 run $LA; check "a failed check: bootfail 1 left as it is" '[ $RC = 1 ] && [ "$(cat $W/bootfail)" = 1 ] && [ ! -f $W/bootfail.e16tmp ]'
@@ -163,7 +177,7 @@ check "fake: abort after teardown rc 3" '[ $RC = 3 ]'
 check "fake: kernel files copied to RAM" '[ -f $W/shm/ember16-k612/zImage-sp16-dtb ] && [ -f $W/shm/ember16-k612/kexec_ram.ko ]'
 check "fake: holders SIGKILLed" 'grep -q "would run: kill -9 4001" $LG && grep -q "would run: kill -9 4002" $LG && grep -q "would run: kill -9 4004" $LG && ! grep -q "kill -9 4003" $LG'
 n_mute=$(grep -n "would run: .*ember16boot mute on" $LG | cut -d: -f1); n_kill=$(grep -n "would run: kill -9" $LG | head -1 | cut -d: -f1)
-check "fake: mute first, before any kill" '[ -n "$n_mute" ] && [ -n "$n_kill" ] && [ "$n_mute" -lt "$n_kill" ]'
+if [ -n "$n_mute" ] && [ -n "$n_kill" ] && [ "$n_mute" -lt "$n_kill" ]; then ok; else bad "fake: mute first, before any kill"; fi
 check "fake: abort unmutes" 'grep -q "would run: .*ember16boot mute off" $LG'
 check "fake: no devaccess -> the splash stays (no screen-off)" 'grep -q "splash stays on screen" $LG && ! grep -q screen-off $LG'
 check "fake: the mute's own output reaches the log" 'grep -q -e "^.*muted: " -e "mute failed (going on: a pop is possible): " $LG'
@@ -194,7 +208,7 @@ rm -f $LG; run env E16K_FAKE=1 $LA
 check "fake: reaches insmod, then rc 3" '[ $RC = 3 ] && grep -q "insmod returned" $W/shm/ember16-k612/reason'
 n_down=$(grep -n "would run: .*ifconfig eth0 down" $LG | cut -d: -f1); n_ins=$(grep -n "would run: .*insmod " $LG | cut -d: -f1)
 n_ro=$(grep -n "/mnt/emmc read-only" $LG | cut -d: -f1); n_cpu=$(grep -n "only cpu0 online" $LG | cut -d: -f1)
-check "fake: order ro < cpus < eth0 down < insmod" '[ -n "$n_ins" ] && [ "$n_ro" -lt "$n_cpu" ] && [ "$n_cpu" -lt "$n_down" ] && [ "$n_down" -lt "$n_ins" ]'
+if [ -n "$n_ins" ] && [ "$n_ro" -lt "$n_cpu" ] && [ "$n_cpu" -lt "$n_down" ] && [ "$n_down" -lt "$n_ins" ]; then ok; else bad "fake: order ro < cpus < eth0 down < insmod"; fi
 check "fake: insmod from RAM with wdt 60" 'grep -q "would run: .*insmod $W/shm/ember16-k612/kexec_ram.ko image_path=$W/shm/ember16-k612/zImage-sp16-dtb atags_addr=0 cmdline=\"nohz_full=3 .*sp16_contract=0.2\" wdt_timeout_sec=60" $LG'
 check "fake: undo brings eth0 up" 'grep -q "would run: .*ifconfig eth0 up" $LG'
 
