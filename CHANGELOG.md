@@ -75,6 +75,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - On a busy i.MX6Q CPU, the periodic RCU worker can queue a batch of deferred frees so a runnable reader can resume sooner. Direct memory reclaim keeps its normal path (patch `0199`).
 - On i.MX6Q, periodic memory accounting skips empty counter arrays while continuing to reduce idle page caches (patch `0202`).
 - MIDI input now checks for the end of the buffer without a software division on each message (patch `0195`).
+- MIDI input takes a copy before a new message can reuse the same buffer space. A short read can use the lock it already holds (patch `0205`).
 - Sending USB MIDI visits only active cables and reads up to 16 queued bytes at once. A lone clock byte still goes out immediately. MIDI output also avoids a division on each byte (patches `0193`, `0194`).
 - USB MIDI is sent as soon as a program writes it, to a USB device as well as to a computer on the USB-B port. Until now it waited for a kernel worker on the same processor. A byte that is written while the transfer before ends no longer stays behind until the next write. A program that closes the port after the device was unplugged no longer waits 10 seconds for bytes that were left (patch `0172`). `tests/usb-midi-send.py` runs the code of both drivers. Not run on a unit.
 - During continuous USB-B traffic, the driver checks for a cable disconnect or bus reset after at most six endpoint events (patch `0185`). The earlier loop could keep finding new packets and delay the disconnect indefinitely in the controller model.

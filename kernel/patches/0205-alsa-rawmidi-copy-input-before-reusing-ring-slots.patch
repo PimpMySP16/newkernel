@@ -1,0 +1,223 @@
+Subject: ALSA: rawmidi: copy input before reusing ring slots
+
+The user read path makes input slots available before copying the
+bytes to userspace. A receiver can wrap the write pointer and reuse
+those slots while the user copy is still in progress. The buffer
+reference only protects the allocation.
+
+Copy a bounded span under the lock that checked readiness. Drop the
+lock before touching user memory. A complete short read needs no
+second lock or buffer reference. Keep the resize guard between spans,
+the initial threshold check and short results after a later fault.
+Kernel readers still copy directly into their destination.
+
+---
+--- a/sound/core/rawmidi.c
++++ b/sound/core/rawmidi.c
+@@ -1237,112 +1237,119 @@
+ }
+ EXPORT_SYMBOL(snd_rawmidi_receive);
+ 
+-static long snd_rawmidi_kernel_read1(struct snd_rawmidi_substream *substream,
+-				     unsigned char __user *userbuf,
+-				     unsigned char *kernelbuf, long count)
+-{
+-	unsigned long flags;
+-	long result = 0, count1;
+-	struct snd_rawmidi_runtime *runtime = substream->runtime;
+-	unsigned long appl_ptr;
+-	int err = 0;
+-
+-	spin_lock_irqsave(&substream->lock, flags);
+-	snd_rawmidi_buffer_ref(runtime);
+-	while (count > 0 && runtime->avail) {
+-		count1 = runtime->buffer_size - runtime->appl_ptr;
+-		if (count1 > count)
+-			count1 = count;
+-		if (count1 > (int)runtime->avail)
+-			count1 = runtime->avail;
+-
+-		/* update runtime->appl_ptr before unlocking for userbuf */
+-		appl_ptr = runtime->appl_ptr;
+-		runtime->appl_ptr += count1;
+-		if (runtime->appl_ptr == runtime->buffer_size)
+-			runtime->appl_ptr = 0;
+-		runtime->avail -= count1;
+-
+-		if (kernelbuf)
+-			memcpy(kernelbuf + result, runtime->buffer + appl_ptr, count1);
+-		if (userbuf) {
+-			spin_unlock_irqrestore(&substream->lock, flags);
+-			if (copy_to_user(userbuf + result,
+-					 runtime->buffer + appl_ptr, count1))
+-				err = -EFAULT;
+-			spin_lock_irqsave(&substream->lock, flags);
+-			if (err)
+-				goto out;
+-		}
+-		result += count1;
+-		count -= count1;
+-	}
+- out:
+-	snd_rawmidi_buffer_unref(runtime);
+-	spin_unlock_irqrestore(&substream->lock, flags);
+-	return result > 0 ? result : err;
++/* Copy one contiguous span while holding the substream lock. */
++static size_t snd_rawmidi_read_chunk(struct snd_rawmidi_runtime *runtime,
++				     unsigned char *buf, size_t count)
++{
++	size_t pos = runtime->appl_ptr;
++	size_t n = min3(count, runtime->avail, runtime->buffer_size - pos);
++
++	if (buf) {
++		if (n == 1)
++			*buf = runtime->buffer[pos];
++		else
++			memcpy(buf, runtime->buffer + pos, n);
++	}
++	pos += n;
++	runtime->appl_ptr = pos == runtime->buffer_size ? 0 : pos;
++	runtime->avail -= n;
++	return n;
+ }
+ 
+ long snd_rawmidi_kernel_read(struct snd_rawmidi_substream *substream,
+ 			     unsigned char *buf, long count)
+ {
++	struct snd_rawmidi_runtime *runtime;
++	long result = 0;
++
+ 	snd_rawmidi_input_trigger(substream, 1);
+-	return snd_rawmidi_kernel_read1(substream, NULL/*userbuf*/, buf, count);
++	guard(spinlock_irqsave)(&substream->lock);
++	runtime = substream->runtime;
++	while (count > 0 && runtime->avail) {
++		size_t n = snd_rawmidi_read_chunk(runtime, buf, count);
++
++		if (buf)
++			buf += n;
++		result += n;
++		count -= n;
++	}
++	return result;
+ }
+ EXPORT_SYMBOL(snd_rawmidi_kernel_read);
+ 
+ static ssize_t snd_rawmidi_read(struct file *file, char __user *buf, size_t count,
+ 				loff_t *offset)
+ {
+-	long result;
+-	int count1;
+-	struct snd_rawmidi_file *rfile;
+-	struct snd_rawmidi_substream *substream;
++	struct snd_rawmidi_file *rfile = file->private_data;
++	struct snd_rawmidi_substream *substream = rfile->input;
+ 	struct snd_rawmidi_runtime *runtime;
+-
+-	rfile = file->private_data;
+-	substream = rfile->input;
+-	if (substream == NULL)
++	unsigned char copy[512];
++	ssize_t result = 0;
++
++	if (!substream)
+ 		return -EIO;
+ 	runtime = substream->runtime;
+ 	snd_rawmidi_input_trigger(substream, 1);
+-	result = 0;
+-	while (count > 0) {
++	if (!count)
++		return 0;
++
++	spin_lock_irq(&substream->lock);
++	while (!__snd_rawmidi_ready(runtime)) {
++		wait_queue_entry_t wait;
++
++		if (file->f_flags & O_NONBLOCK) {
++			spin_unlock_irq(&substream->lock);
++			return -EAGAIN;
++		}
++		init_waitqueue_entry(&wait, current);
++		add_wait_queue(&runtime->sleep, &wait);
++		set_current_state(TASK_INTERRUPTIBLE);
++		spin_unlock_irq(&substream->lock);
++		schedule();
++		remove_wait_queue(&runtime->sleep, &wait);
++		if (rfile->rmidi->card->shutdown)
++			return -ENODEV;
++		if (signal_pending(current))
++			return -ERESTARTSYS;
+ 		spin_lock_irq(&substream->lock);
+-		while (!__snd_rawmidi_ready(runtime)) {
+-			wait_queue_entry_t wait;
+-
+-			if ((file->f_flags & O_NONBLOCK) != 0 || result > 0) {
+-				spin_unlock_irq(&substream->lock);
+-				return result > 0 ? result : -EAGAIN;
+-			}
+-			init_waitqueue_entry(&wait, current);
+-			add_wait_queue(&runtime->sleep, &wait);
+-			set_current_state(TASK_INTERRUPTIBLE);
++		if (!runtime->avail) {
+ 			spin_unlock_irq(&substream->lock);
+-			schedule();
+-			remove_wait_queue(&runtime->sleep, &wait);
+-			if (rfile->rmidi->card->shutdown)
+-				return -ENODEV;
+-			if (signal_pending(current))
+-				return result > 0 ? result : -ERESTARTSYS;
+-			spin_lock_irq(&substream->lock);
+-			if (!runtime->avail) {
+-				spin_unlock_irq(&substream->lock);
+-				return result > 0 ? result : -EIO;
+-			}
+-		}
++			return -EIO;
++		}
++	}
++
++	/*
++	 * Input can reuse the slots as soon as we drop the lock. A buffer
++	 * reference protects the allocation, but not the bytes in it.
++	 * Keep the reference between chunks so a resize cannot split a read.
++	 */
++	while (runtime->avail) {
++		size_t n = snd_rawmidi_read_chunk(runtime, copy,
++						  min(count, sizeof(copy)));
++		int err;
++
++		count -= n;
++		if (count)
++			snd_rawmidi_buffer_ref(runtime);
+ 		spin_unlock_irq(&substream->lock);
+-		count1 = snd_rawmidi_kernel_read1(substream,
+-						  (unsigned char __user *)buf,
+-						  NULL/*kernelbuf*/,
+-						  count);
+-		if (count1 < 0)
+-			return result > 0 ? result : count1;
+-		result += count1;
+-		buf += count1;
+-		count -= count1;
+-	}
++
++		if (n == 1)
++			err = put_user(copy[0], buf + result);
++		else
++			err = copy_to_user(buf + result, copy, n) ? -EFAULT : 0;
++		if (!err)
++			result += n;
++		else if (!result)
++			result = err;
++		if (!count)
++			return result;
++
++		spin_lock_irq(&substream->lock);
++		snd_rawmidi_buffer_unref(runtime);
++		if (err)
++			break;
++	}
++	spin_unlock_irq(&substream->lock);
+ 	return result;
+ }
+ 
