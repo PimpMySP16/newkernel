@@ -163,6 +163,7 @@
 0172-alsa-usb-send-midi-without-a-worker.patch
 0194-alsa-usb-batch-midi-output-on-active-cables.patch
 0201-alsa-usb-read-the-midi-packet-function-once-per-batch.patch
+0204-alsa-usb-classify-midi-data-before-system-status.patch
 0173-usb-gadget-s1r72v27-fix-races-when-other-cpus-send-or.patch
 0174-usb-gadget-s1r72v27-refill-the-fifo-before-giving-a.patch
 0180-usb-gadget-s1r72v27-leave-an-endpoint-alone-that-was-switched-off.patch

@@ -8,28 +8,33 @@ Filter partial acknowledgements only in the drain wait entry. Keep
 all writer and poll notifications, the original timeout and the
 interruptible sleep. Register before checking readiness again, and
 wake on card shutdown or a concurrent DROP. The buffer reference
-prevents resizing until the entry has been removed.
+prevents resizing until the entry has been removed. On DROP, test
+the ring itself because an interrupted drain clears the shared flag
+even when another task still waits.
 
 ---
 --- a/sound/core/rawmidi.c
 +++ b/sound/core/rawmidi.c
-@@ -234,8 +234,14 @@
+@@ -234,8 +234,17 @@
  			       bool is_input)
  {
  	guard(spinlock_irqsave)(&substream->lock);
 -	if (substream->opened && substream->runtime)
 +	if (substream->opened && substream->runtime) {
-+		bool draining = !is_input && substream->runtime->drain;
++		bool emptied = !is_input && substream->runtime->avail <
++			       substream->runtime->buffer_size;
 +
  		__reset_runtime_ptrs(substream->runtime, is_input);
-+		/* A concurrent DROP can empty the ring without another ack. */
-+		if (draining)
++		/* DROP can empty the ring without another ack. A signal to
++		 * one of several drainers can already have cleared ->drain.
++		 */
++		if (emptied && wq_has_sleeper(&substream->runtime->sleep))
 +			wake_up(&substream->runtime->sleep);
 +	}
  }
  
  int snd_rawmidi_drop_output(struct snd_rawmidi_substream *substream)
-@@ -245,6 +251,59 @@
+@@ -245,6 +254,59 @@
  	return 0;
  }
  EXPORT_SYMBOL(snd_rawmidi_drop_output);
@@ -89,7 +94,7 @@ prevents resizing until the entry has been removed.
  
  int snd_rawmidi_drain_output(struct snd_rawmidi_substream *substream)
  {
-@@ -260,10 +319,7 @@
+@@ -260,10 +322,7 @@
  		runtime->drain = 1;
  	}
  
