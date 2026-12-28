@@ -574,7 +574,7 @@ class TestWave8DtsAudio(unittest.TestCase):
     def setUp(self) -> None:
         self.dts_text = DTS_PATH.read_text(encoding="utf-8")
 
-    def test_usbh1_gpmi_usdhc3_backlight_dsf(self) -> None:
+    def test_usbh1_gpmi_backlight_dsf(self) -> None:
         usbh1_block = extract_dts_block(self.dts_text, "&usbh1 {")
         self.assertIn("disable-over-current;", usbh1_block)
         self.assertNotIn("over-current-active-low", usbh1_block)
@@ -584,9 +584,6 @@ class TestWave8DtsAudio(unittest.TestCase):
 
         gpmi_block = extract_dts_block(self.dts_text, "&gpmi {")
         self.assertIn('status = "disabled";', gpmi_block)
-
-        usdhc3_block = extract_dts_block(self.dts_text, "&usdhc3 {")
-        self.assertIn('status = "okay";', usdhc3_block)
 
         # PR #30: SEL_xDSF/THRU is set to 0 at probe and then released to the
         # app (patch 0016); see tests/test_board_hw_pins.py.

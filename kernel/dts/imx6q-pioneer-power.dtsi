@@ -1,12 +1,33 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * PFUZE100 rails, the PU power domain and the GPU cores, as on both boards.
+ * PFUZE100 rails, the PU power domain, the GPU cores and the internal storage,
+ * as on both boards.
  * Stock runs both from the same PMIC driver and in LDO bypass, with SW1AB and
  * SW1C at 1.25 V at 996 MHz. The live rails were read on one unit of each.
  * Each board enables &i2c2.
  */
 
 #include <dt-bindings/interrupt-controller/irq.h>
+
+/ {
+	reg_emmc_3v3: regulator-emmc-3v3 {
+		compatible = "regulator-fixed";
+		regulator-name = "emmc-3v3";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		regulator-always-on;
+	};
+};
+
+/*
+ * Internal 8 GB eMMC: kept enabled as /dev/mmcblk0 for internal user
+ * sample/project storage while &gpmi stays disabled to protect SLC NAND
+ * firmware (ZERO-FLASH). Bring-up initramfs never auto-mounts /dev/mmcblk0.
+ */
+&usdhc3 {
+	vmmc-supply = <&reg_emmc_3v3>;
+	status = "okay";
+};
 
 &i2c2 {
 	pmic: pfuze100@8 {

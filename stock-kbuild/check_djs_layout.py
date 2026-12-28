@@ -182,8 +182,8 @@ def build_dimensions(directory, ram_start, limit, tree="diagnostic"):
                 and "linux,usable-memory-range" in entries("/chosen", "-p"))):
         raise ValueError("unexpected usable memory override")
     emmc = prop("/aliases", "mmc0")
-    if not emmc.startswith("/") or not emmc.endswith("/mmc@2198000") or prop(emmc, "status") != "disabled":
-        raise ValueError("expected disabled DJS eMMC")
+    if not emmc.startswith("/") or not emmc.endswith("/mmc@2198000") or prop(emmc, "status") != TREES[tree][1]:
+        raise ValueError("unexpected DJS eMMC state")
 
     soc = "/" + emmc.split("/")[1]
     if prop(soc + "/nand-controller@112000", "status") != "disabled":

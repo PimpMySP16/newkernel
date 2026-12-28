@@ -33,6 +33,7 @@ args=audio midi
 | `stability` | One minute of audio |
 | `midi`, `network`, `usb-b` | Each port |
 | `stick` | Write test on the volume |
+| `internal` | Read test on the internal storage |
 
 The tests keep their usual order. A wrong name runs nothing on the unit's screen
 and is written in `report.txt`.
@@ -42,7 +43,8 @@ and is written in `report.txt`.
 Leave USB-B unplugged when you start the app from the stock software. The last
 page says when to connect it.
 
-`run.sh` first records the system and a write test on the volume. `hw-check`
+`run.sh` first records the system, a write test on the volume and a read test on
+the internal storage, which it never writes or mounts. `hw-check`
 follows with the parts that need a person:
 
 | Step | DJS-1000 | SP-16 |
@@ -76,10 +78,10 @@ name:
 | File | Content |
 | --- | --- |
 | `report.txt` | The results of the guided steps |
-| `system.txt`, `network.txt`, `usb.txt` | What `run.sh` recorded |
+| `system.txt`, `network.txt`, `usb.txt`, `internal.txt` | What `run.sh` recorded |
 | `dmesg-start.txt`, `dmesg-end.txt` | The kernel log |
 | `interrupts-end.txt` | Interrupt counts after the check |
 
 MAC addresses, IP addresses and serial numbers are masked. The app does not
-touch the internal flash, the backlight or the watchdog. Its report and a 32 MiB
+touch the firmware flash, the backlight or the watchdog. Its report and a 32 MiB
 write test go to the volume it was started from.
