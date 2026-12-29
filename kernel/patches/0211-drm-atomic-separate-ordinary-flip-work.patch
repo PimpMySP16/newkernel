@@ -1,7 +1,7 @@
 Subject: drm/atomic: avoid preempting ordinary flip submitters on worker wakeup
 
 Use an optional per-CRTC SCHED_BATCH worker on interrupt CPUs
-at nice -12 with the shortest fair slice. A wakeup no longer asks
+at nice -20 with the shortest fair slice. A wakeup no longer asks
 to preempt an ordinary submitter. Preserve the unbound fallback on
 allocation, affinity or policy failure. Keep real-time flips on the
 vblank thread and flush both workers before shutdown.
@@ -74,7 +74,7 @@ vblank thread and flush both workers before shutdown.
 +		const struct sched_attr attr = {
 +			.size = sizeof(attr),
 +			.sched_policy = SCHED_BATCH,
-+			.sched_nice = -12,
++			.sched_nice = MIN_NICE,
 +			/* Request the shortest fair slice for brief flip work. */
 +			.sched_runtime = NSEC_PER_MSEC / 10,
 +		};
