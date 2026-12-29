@@ -165,3 +165,4 @@
 0180-usb-gadget-s1r72v27-leave-an-endpoint-alone-that-was-switched-off.patch
 0219-usb-gadget-s1r72v27-reduce-cpu-work-on-in-writes.patch
 0185-usb-gadget-s1r72v27-check-bus-events-during-continuous-traffic.patch
+0220-usb-gadget-s1r72v27-wait-for-the-terminating-ack.patch

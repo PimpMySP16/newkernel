@@ -1,0 +1,253 @@
+Subject: usb: gadget: s1r72v27: wait for the terminating ACK
+
+A bulk IN transfer ending on a packet boundary can need a trailing
+zero-length packet. Loading the last byte does not mean the host has
+read it. When a full packet remains in the FIFO its ACK can precede
+the ACK for the terminator. Giving the request back on that first ACK
+can feed the next request into the outgoing short packet.
+
+Keep the request until the chip clears EnShortPkt. Acknowledge an
+overlapping completion before the next writer can reuse the FIFO.
+Keep the two FIFO space reads for normal data ACKs.
+
+When full packets and terminators overlap, successive two-packet
+refills can keep an audio endpoint waiting. In that queue only, let
+one pending isochronous endpoint go first per pass, limit refills to
+one packet beside audio and leave the interrupt at the request
+boundary. XINT is level triggered. Reset the hint on each submission.
+
+---
+--- a/drivers/usb/gadget/udc/s1r72xxx_udc.h
++++ b/drivers/usb/gadget/udc/s1r72xxx_udc.h
+@@ -44,4 +44,5 @@
+ #define S1R72_DONT_SEND_ZERO		0		/* gadget does not request zero packet */
+ #define S1R72_SEND_ZERO			1		/* gadget requests zero packet */
++#define S1R72_WAIT_ZERO			2		/* terminator armed */
+ 
+ /* set halt API parameter */
+@@ -82,4 +83,5 @@
+ #define S1R72_IRQ_NONE			0x00		/* none IRQs occured */
+ #define S1R72_IRQ_DONE			0x01		/* IRQs are cleared */
++#define S1R72_IRQ_YIELD			0x02		/* return after this endpoint */
+ #define S1R72_IRQ_NOT_OCCURED		0x00		/* IRQ has not occured */
+ #define S1R72_IRQ_OCCURED		0x01		/* IRQ has occured */
+@@ -443,4 +445,6 @@
+ 	struct list_head queue;			/* queue list */
+ 	unsigned char send_zero;		/* send zero */
++	bool zlp_backlog;			/* data ACK ahead of terminator */
++	unsigned int in_end;			/* end of this IN write window */
+ 	unsigned int queue_seq_no;		/* sequential number(for debug) */
+ } S1R72XXX_USBC_REQ;
+--- a/drivers/usb/gadget/udc/s1r72v27_udc.c
++++ b/drivers/usb/gadget/udc/s1r72v27_udc.c
+@@ -1362,4 +1362,6 @@
+ 	_req->actual = 0;
+ 	req->send_zero = _req->zero;
++	req->zlp_backlog = false;
++	req->in_end = _req->length;
+ 	DEBUG_MSG("%s, len=0x%d, zero=%d, actual=%d\n",
+ 		__FUNCTION__, _req->length, _req->zero, _req->actual);
+@@ -2068,4 +2070,7 @@
+ 			return IRQ_NONE;
+ 		}
++		/* A level-triggered XINT stays asserted for any remaining work. */
++		if ((device_int & D_EPrIntStat) && retval == S1R72_IRQ_YIELD)
++			break;
+ 		main_irq = (rcD_RegRead8(usbc_dev, rcMainIntStat)
+ 			& (DevInt | FinishedPM));
+@@ -3182,4 +3187,89 @@
+ }
+ 
++/*
++ * A full packet can still be in the FIFO when we arm a trailing ZLP.
++ * IN_TranACK is shared by both. Only the short packet clears EnShortPkt.
++ * Never refill from the next request while the chip can still send it
++ * as part of this transfer (S2R72V27, EPxControl bit 6).
++ */
++static bool s1r72_in_ready(S1R72XXX_USBC_DEV *dev, S1R72XXX_USBC_EP *ep,
++			   S1R72XXX_USBC_REQ *req)
++{
++	if (req && req->send_zero == S1R72_WAIT_ZERO) {
++		if (rcD_RegRead8(dev, ep->reg.epx.EPxControl) & S1R72_EnShortPkt) {
++			req->zlp_backlog = ep->ep_desc &&
++				usb_endpoint_xfer_bulk(ep->ep_desc);
++			return false;
++		}
++		/*
++		 * The ZLP could have completed between clearing the data
++		 * ACK and reading EPxControl. Retire its ACK while the FIFO
++		 * is empty, before another request can produce an ACK.
++		 */
++		rcD_IntClr8(dev, ep->reg.epx.EPxIntStat, S1R72_IN_TranACK);
++		return true;
++	}
++
++	/* The first read after selecting the FIFO can be stale. */
++	rsD_RegRead16(dev, rsFIFO_WrRemain);
++	return rsD_RegRead16(dev, rsFIFO_WrRemain) > 0;
++}
++
++/*
++ * A refill after a delayed ZLP can occupy two packet slots in one
++ * turn. Leave a service opportunity between packets alongside audio.
++ * The request length belongs to the gadget. Limit only our own next
++ * write, and only on the interrupt path with a queued request.
++ */
++static int s1r72_refill_in(S1R72XXX_USBC_EP *ep, S1R72XXX_USBC_REQ *req)
++{
++	if (req->zlp_backlog) {
++		unsigned int i;
++
++		req->in_end = req->req.length;
++		for (i = S1R72_GD_EPA; i < S1R72_MAX_ENDPOINT; i++) {
++			if (!s1r72_ep_is_iso(&ep->usbc_dev->usbc_ep[i]))
++				continue;
++			if (req->req.length - req->req.actual > ep->wMaxPacketSize)
++				req->in_end = req->req.actual + ep->wMaxPacketSize;
++			break;
++		}
++	}
++
++	return handle_ep_in(ep, req);
++}
++
++/* Carry this hint only along consecutive requests for a trailing ZLP. */
++static void s1r72_zlp_next(S1R72XXX_USBC_EP *ep, S1R72XXX_USBC_REQ *next)
++{
++	if (next->send_zero == S1R72_SEND_ZERO && next->req.length &&
++	    !(next->req.length % ep->wMaxPacketSize))
++		next->zlp_backlog = true;
++}
++
++/*
++ * When a bulk queue has already had overlapping data and ZLP ACKs,
++ * let a waiting isochronous endpoint go first once in this pass.
++ * The same bulk endpoint still has its original interrupt pending.
++ */
++static unsigned int s1r72_zlp_turn(S1R72XXX_USBC_DEV *dev, u8 pending,
++				    unsigned int first)
++{
++	S1R72XXX_USBC_EP *ep = &dev->usbc_ep[first];
++	unsigned int i;
++
++	if (!(pending & ~usbc_ep_irq_tbl[first].irq_bit) ||
++	    list_empty(&ep->queue) ||
++	    !list_entry(ep->queue.next, S1R72XXX_USBC_REQ, queue)->zlp_backlog)
++		return first;
++
++	for (i = first + 1; i < S1R72_MAX_ENDPOINT; i++)
++		if ((pending & usbc_ep_irq_tbl[i].irq_bit) &&
++		    s1r72_ep_is_iso(&dev->usbc_ep[i]))
++			return i;
++
++	return first;
++}
++
+ /* ========================================================================= */
+ /*
+@@ -3202,5 +3292,6 @@
+ 	unsigned char	chk_ret;
+ 	int		handle_ret;		/* handle_ep() return value */
+-	unsigned short	dummy;
++	bool yield_irq = false;
++	bool served_iso = false;
+ 
+ 	DEBUG_MSG("%s, enter\n", __FUNCTION__);
+@@ -3234,4 +3325,10 @@
+ 		if (ep_num == S1R72_MAX_ENDPOINT) {
+ 			break;
++		}
++		if (!served_iso && budget) {
++			unsigned int next = s1r72_zlp_turn(usbc_dev, epr_int, ep_num);
++
++			served_iso = next != ep_num;
++			ep_num = next;
+ 		}
+ 		epx = &usbc_dev->usbc_ep[ep_num];
+@@ -3261,19 +3358,8 @@
+ 				rcD_RegSet8(usbc_dev, epx->reg.epx.EPxJoin,
+ 					S1R72_JoinCPU_Wr);
+-				/* wait for coming */
+-				dummy = rsD_RegRead16(usbc_dev, rsFIFO_WrRemain);
+-				/* The request can be gone when its interrupt is handled. */
+-				if ((rsD_RegRead16(usbc_dev, rsFIFO_WrRemain) > 0)
+-					&& (list_empty(&epx->queue) == S1R72_LIST_ISNOT_EMPTY)) {
+-					/*
+-					 * - 1.2.2.1. Check data remain in reqest queue:
+-					 *  - if all data in one queue is send to host,
+-					 *    complete transfer. after that request queue 
+-					 *    is not empty, send data to host.
+-					 *  - if data remain in one queue, send data to host.
+-					 */
+-					/* get queue */
+-					queued_req = list_entry(epx->queue.next,
+-						S1R72XXX_USBC_REQ, queue);
++				/* The request may have been cancelled before the IRQ. */
++				queued_req = list_empty(&epx->queue) ? NULL :
++					list_entry(epx->queue.next, S1R72XXX_USBC_REQ, queue);
++				if (s1r72_in_ready(usbc_dev, epx, queued_req) && queued_req) {
+ 					/* transfer completed */
+ 					if (queued_req->req.actual == queued_req->req.length) {
+@@ -3284,5 +3370,5 @@
+ 							clear_epx_force_nak(usbc_dev, epx);
+ 							set_ep_enshortpkt(usbc_dev, epx);
+-							queued_req->send_zero = S1R72_DONT_SEND_ZERO;
++							queued_req->send_zero = S1R72_WAIT_ZERO;
+ 						} else {
+ 							if (s1r72_ep_is_iso(epx))
+@@ -3295,9 +3381,16 @@
+ 							 * programs.
+ 							 */
++							yield_irq = queued_req->zlp_backlog;
+ 							list_del_init(&queued_req->queue);
+ 							change_epx_state(epx, S1R72_GD_EP_IDLE);
+ 							if (list_empty(&epx->queue) == S1R72_LIST_ISNOT_EMPTY) {
++								S1R72XXX_USBC_REQ *next;
++
++								next = list_entry(epx->queue.next,
++										  S1R72XXX_USBC_REQ, queue);
++								if (yield_irq)
++									s1r72_zlp_next(epx, next);
+ 								change_epx_state(epx, S1R72_GD_EP_DIN);
+-								handle_ret = handle_ep_in(epx, NULL);
++								handle_ret = s1r72_refill_in(epx, next);
+ 							}
+ 							request_done(epx, queued_req, 0);
+@@ -3319,12 +3412,13 @@
+ 							change_epx_state(epx, S1R72_GD_EP_DIN);
+ 						}
+-						handle_ret = handle_ep_in(epx, queued_req);
++						handle_ret = s1r72_refill_in(epx, queued_req);
+ 					}
+-				} else if ((list_empty(&epx->queue) != S1R72_LIST_ISNOT_EMPTY)
+-					&& (epx->ep_state == S1R72_GD_EP_DIN)) {
++				} else if (!queued_req && epx->ep_state == S1R72_GD_EP_DIN) {
+ 					/* The packet's request was cancelled, and none followed. */
+ 					epx->ep_state = S1R72_GD_EP_IDLE;
+ 				}
+ 				S1R72_EPJOINCPU_CLR(usbc_dev);
++				if (yield_irq)
++					return S1R72_IRQ_YIELD;
+ 			}
+ 			break;
+@@ -3704,5 +3798,5 @@
+ 
+ 		/* data length to be written */
+-		access_length = queued_req->req.length - queued_req->req.actual;
++		access_length = queued_req->in_end - queued_req->req.actual;
+ 		if (access_length >= fifo_remain) {
+ 			if (fifo_remain < max_packet) {
+@@ -3729,5 +3823,5 @@
+ 		if (((ep->fifo_addup == FIFO_ADDUP_EVEN) && (access_length == 0)
+ 			/* exept zero length packet */
+-			&& (queued_req->req.length > 0))
++			&& (queued_req->in_end > 0))
+ 		 || ((ep->fifo_addup == FIFO_ADDUP_ODD)  && (fifo_remain < max_fifo))) {
+ 			DEBUG_MSG("%s, fifo has data\n", __FUNCTION__);
+@@ -3848,5 +3942,5 @@
+ 		DEBUG_MSG("%s, actual=%d,length=%d\n",
+ 			__FUNCTION__, queued_req->req.actual,queued_req->req.length);
+-		if ((queued_req->req.actual) == (queued_req->req.length)) {
++		if (queued_req->req.actual == queued_req->in_end) {
+ 			if (ep->ep_subname == S1R72_GD_EP0) {
+ 				change_ep0_state(ep, S1R72_GD_EP_DIN_CHG);
