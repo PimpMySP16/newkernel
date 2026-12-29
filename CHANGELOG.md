@@ -80,8 +80,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Nonblocking flips from FIFO, round-robin and deadline tasks can use the vblank thread. Ordinary callers retain their scheduling policy. A dedicated thread dispatches GPU jobs. Both threads use FIFO priority 1 and the interrupt CPU mask (patches `0170` and `0171`). Hardware checks are pending.
 - Display commits share storage between the two work items and allocate the fixed CRTC and plane arrays together (patches `0170` and `0207`).
 - Avoid repeated counter lookups and unnecessary wakeups in the display interrupt (patch `0216`).
-- Queue ordinary flips locally at high fair-scheduling priority on a busy interrupt CPU. Keep the shared pool for uncontended calls and the isolated CPU (patch `0211`).
-- Look up resident pages of shared GPU buffers in batches on i.MX6Q. Keep the normal shared-memory path for missing or changing pages (patch `0215`).
+- Use a high-weight batch thread for ordinary flips on interrupt CPUs. Its wakeup lets the caller finish submitting the picture. Fall back to the shared pool when the worker is unavailable (patch `0211`).
+- Look up resident pages of shared GPU buffers in batches on i.MX6Q. Keep the normal shared-memory lookup for missing or changing pages and take the only page of a base folio directly (patch `0215`).
 - The display takes one interrupt for each new picture. Until now the end-of-frame interrupt stayed on for five seconds after every picture, 60 times a second. The interrupt goes off at once when nobody waits. The frame counter now also counts the frames of a longer rest, and its time stamps no longer include the delay of the interrupt's thread (patch `0164`). `tests/ipu-planes.py` runs the driver's code against a model of the controller. Not run on a unit.
 - A MIDI port no longer sends wrong bytes when a program writes while the port is still sending (patch `0166`). `tests/rawmidi-write.py` runs the kernel's code against a driver that takes data at the worst moment.
 - Unplugging a USB MIDI device while a program closes its output wakes the waiting program. Previously the close could stall for ten seconds (patch `0192`).

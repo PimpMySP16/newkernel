@@ -9,8 +9,11 @@ already reserved for error handling. Check the file size once after
 each batch, including a partial batch. Drop pages past a shortened
 file before passing the result to the caller.
 
+For a base folio returned by shmem, take its only page directly.
+Keep the original index calculation for large folios and the DMA
+check for both cases.
+
 ---
-diff --git a/drivers/gpu/drm/drm_gem.c b/drivers/gpu/drm/drm_gem.c
 --- a/drivers/gpu/drm/drm_gem.c
 +++ b/drivers/gpu/drm/drm_gem.c
 @@ -563,6 +563,71 @@
@@ -85,7 +88,7 @@ diff --git a/drivers/gpu/drm/drm_gem.c b/drivers/gpu/drm/drm_gem.c
  /**
   * drm_gem_get_pages - helper to allocate backing pages for a GEM object
   * from shmem
-@@ -616,7 +681,7 @@
+@@ -616,16 +681,20 @@
  
  	mapping_set_unevictable(mapping);
  
@@ -94,3 +97,19 @@ diff --git a/drivers/gpu/drm/drm_gem.c b/drivers/gpu/drm/drm_gem.c
  	while (i < npages) {
  		long nr;
  		folio = shmem_read_folio_gfp(mapping, i,
+ 				mapping_gfp_mask(mapping));
+ 		if (IS_ERR(folio))
+ 			goto fail;
+-		nr = min(npages - i, folio_nr_pages(folio));
+-		for (j = 0; j < nr; j++, i++)
+-			pages[i] = folio_file_page(folio, i);
++		if (likely(!folio_test_large(folio))) {
++			pages[i++] = folio_page(folio, 0);
++		} else {
++			nr = min(npages - i, folio_nr_pages(folio));
++			for (j = 0; j < nr; j++, i++)
++				pages[i] = folio_file_page(folio, i);
++		}
+ 
+ 		/* Make sure shmem keeps __GFP_DMA32 allocated pages in the
+ 		 * correct region during swapin. Note that this requires
