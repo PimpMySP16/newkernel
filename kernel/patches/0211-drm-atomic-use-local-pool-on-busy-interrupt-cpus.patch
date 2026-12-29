@@ -2,7 +2,7 @@ Subject: drm/atomic: use local workers for ordinary flips under contention
 
 Keep the real-time worker and the unbound pool for ordinary callers
 running without local competition. For a nonblocking flip without a
-modeset, use the normal-priority long work pool only on a busy interrupt
+modeset, use the high priority fair pool only on a busy interrupt
 CPU. Keep the CPU pinned across the snapshot and the enqueue.
 The runnable count is a placement hint only.
 
@@ -49,7 +49,7 @@ diff --git a/drivers/gpu/drm/drm_atomic_helper.c b/drivers/gpu/drm/drm_atomic_he
 +			/* Keep this fair-scheduled work off the audio CPU. */
 +			if (cpumask_test_cpu(cpu, irq_default_affinity) &&
 +			    !single_task_running()) {
-+				queue_work_on(cpu, system_long_wq,
++				queue_work_on(cpu, system_highpri_wq,
 +					      &state->commit_work);
 +				put_cpu();
 +				return 0;
