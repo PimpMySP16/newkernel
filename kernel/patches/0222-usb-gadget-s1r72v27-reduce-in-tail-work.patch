@@ -1,0 +1,27 @@
+Subject: usb: gadget: s1r72v27: reduce the work in the IN word tail
+
+The four-word write loop leaves at most seven bytes. Write the
+remaining pair and single word from the low length bits. Keep the
+byte transfer separate and retain the existing order and width of
+each device write, including short and zero-length requests.
+
+---
+--- a/drivers/usb/gadget/udc/s1r72v27_udc.c
++++ b/drivers/usb/gadget/udc/s1r72v27_udc.c
+@@ -3776,8 +3776,11 @@
+ 		}
+-		while (length_ct > 1) {
++		/* At most three whole words remain before the byte tail. */
++		if (length_ct & 4) {
+ 			s1r72_write_word(usbc_dev, *fifo_16++);
+-			length_ct -= 2;
+-		}
+-
+-		if (length_ct == 1) {
++			s1r72_write_word(usbc_dev, *fifo_16++);
++		}
++		if (length_ct & 2)
++			s1r72_write_word(usbc_dev, *fifo_16++);
++
++		if (write_length & 1) {
+ 			DEBUG_MSG("%s, odd\n", __FUNCTION__);
