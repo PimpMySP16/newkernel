@@ -1,0 +1,50 @@
+Subject: usb: gadget: s1r72v27: compute the OUT FIFO address once per copy
+
+The ARM build reloads the MMIO base in the word loop. Like the IN
+path, get the controller from the endpoint. Compute the read port
+after checking the FIFO and count whole words directly. Use the
+original transfer size for the final byte.
+
+Keep one readw_relaxed per word from the same port, in the same
+order. No change to FIFO selection, acknowledgements, NAK, callback
+or retry handling. Recompute the address on each new copy.
+
+---
+--- a/drivers/usb/gadget/udc/s1r72v27_udc.c
++++ b/drivers/usb/gadget/udc/s1r72v27_udc.c
+@@ -3884,3 +3884,3 @@
+ 	unsigned int	remain_length;		/* queued remaining data length */
+-	unsigned int	length_ct = 0;		/* write or read data length */
++	unsigned int	words;
+ 	unsigned int	retry_flag;		/* fifo read retry flag */
+@@ -3891,2 +3891,3 @@
+ 	unsigned char	chk_ret;
++	const void __iomem	*rd_port;
+ 	unsigned char	call_src = S1R72_CALLED_IRQ;	/* called source */
+@@ -3895,3 +3896,3 @@
+ 
+-	usbc_dev = container_of(ep, S1R72XXX_USBC_DEV, usbc_ep[ep->ep_subname]);
++	usbc_dev = ep->usbc_dev;
+ 
+@@ -3996,11 +3997,16 @@
+ 				+ queued_req->req.actual);
+-			length_ct = access_length;
+-			while (length_ct > 1) {
+-				*fifo_16 = rsD_RegRead16(usbc_dev, rsFIFO_Rd);
++			/*
++			 * Only the address is invariant. Each word still needs
++			 * its own 16-bit read from the FIFO.
++			 */
++			rd_port = usbc_dev->base_addr + ARRANGE_ADDR(rsFIFO_Rd);
++			words = access_length >> 1;
++			while (words) {
++				words--;
++				*fifo_16 = readw_relaxed(rd_port);
+ 				DEBUG_MSG("%s, data=0x%04x\n", __FUNCTION__, *fifo_16);
+ 				fifo_16++;
+-				length_ct -= 2;
+ 			}
+ 
+-			if (length_ct == 1) {
++			if (access_length & 1) {
+ 				DEBUG_MSG("%s, odd\n", __FUNCTION__);
