@@ -1,0 +1,90 @@
+Subject: drm/gem: select unmarked page release once per buffer
+
+For a clean unmap the two marking flags are both false for the
+entire object. Reuse the partial pin unwind loop and decide once
+per call. Preserve sparse arrays, compound folios, the batch
+size, LRU updates and the reschedule points. Read the folio span
+before a full batch can release the reference.
+
+---
+--- a/drivers/gpu/drm/drm_gem.c
++++ b/drivers/gpu/drm/drm_gem.c
+@@ -561,6 +561,30 @@
+ 	check_move_unevictable_folios(fbatch);
+ 	__folio_batch_release(fbatch);
+ 	cond_resched();
++}
++
++/* Release unmarked pages, including the prefix of an unsuccessful pin. */
++static void drm_gem_release_pages(struct page **pages, long count,
++				  struct folio_batch *batch)
++{
++	long i = 0;
++
++	folio_batch_init(batch);
++	while (i < count) {
++		struct folio *folio;
++
++		if (!pages[i]) {
++			i++;
++			continue;
++		}
++		folio = page_folio(pages[i]);
++		/* Read the span before the batch can drop our reference. */
++		i += folio_nr_pages(folio);
++		if (!folio_batch_add(batch, folio))
++			drm_gem_check_release_batch(batch);
++	}
++	if (folio_batch_count(batch))
++		drm_gem_check_release_batch(batch);
+ }
+ 
+ /*
+@@ -709,16 +733,7 @@
+ 
+ fail:
+ 	mapping_clear_unevictable(mapping);
+-	folio_batch_init(&fbatch);
+-	j = 0;
+-	while (j < i) {
+-		struct folio *f = page_folio(pages[j]);
+-		if (!folio_batch_add(&fbatch, f))
+-			drm_gem_check_release_batch(&fbatch);
+-		j += folio_nr_pages(f);
+-	}
+-	if (fbatch.nr)
+-		drm_gem_check_release_batch(&fbatch);
++	drm_gem_release_pages(pages, i, &fbatch);
+ 
+ 	kvfree(pages);
+ 	return ERR_CAST(folio);
+@@ -750,6 +765,11 @@
+ 
+ 	npages = obj->size >> PAGE_SHIFT;
+ 
++	if (!dirty && !accessed) {
++		drm_gem_release_pages(pages, npages, &fbatch);
++		goto out;
++	}
++
+ 	folio_batch_init(&fbatch);
+ 	for (i = 0; i < npages; i++) {
+ 		struct folio *folio;
+@@ -764,14 +784,15 @@
+ 		if (accessed)
+ 			folio_mark_accessed(folio);
+ 
+-		/* Undo the reference we took when populating the table */
++		/* Advance before a full batch drops the reference. */
++		i += folio_nr_pages(folio) - 1;
+ 		if (!folio_batch_add(&fbatch, folio))
+ 			drm_gem_check_release_batch(&fbatch);
+-		i += folio_nr_pages(folio) - 1;
+ 	}
+ 	if (folio_batch_count(&fbatch))
+ 		drm_gem_check_release_batch(&fbatch);
+ 
++out:
+ 	kvfree(pages);
+ }
+ EXPORT_SYMBOL(drm_gem_put_pages);
