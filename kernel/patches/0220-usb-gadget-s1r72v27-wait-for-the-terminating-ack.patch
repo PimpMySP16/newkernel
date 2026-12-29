@@ -21,6 +21,13 @@ can still serve it, arm the last bulk terminator directly on the
 data ACK. The slot has been freed and there is no more data to
 write. Keep the same check for the final ACK on both paths.
 
+After a confirmed bulk terminator, the last queued request can
+receive its final ACK while the handler is dropping the FIFO.
+If no other endpoint is pending, check the ACK latch and the
+short-packet flag once before leaving. Return that request only
+when both confirm completion. A later ACK remains latched for
+the next pass. Reset this queue history on every submission.
+
 ---
 --- a/drivers/usb/gadget/udc/s1r72xxx_udc.h
 +++ b/drivers/usb/gadget/udc/s1r72xxx_udc.h
@@ -36,23 +43,32 @@ write. Keep the same check for the final ACK on both paths.
 +#define S1R72_IRQ_YIELD			0x02		/* return after this endpoint */
  #define S1R72_IRQ_NOT_OCCURED		0x00		/* IRQ has not occured */
  #define S1R72_IRQ_OCCURED		0x01		/* IRQ has occured */
-@@ -443,4 +445,6 @@
+@@ -443,4 +445,7 @@
  	struct list_head queue;			/* queue list */
  	unsigned char send_zero;		/* send zero */
++	bool zlp_chain;			/* follows a confirmed bulk ZLP */
 +	bool zlp_backlog;			/* data ACK ahead of terminator */
 +	unsigned int in_end;			/* end of this IN write window */
  	unsigned int queue_seq_no;		/* sequential number(for debug) */
  } S1R72XXX_USBC_REQ;
 --- a/drivers/usb/gadget/udc/s1r72v27_udc.c
 +++ b/drivers/usb/gadget/udc/s1r72v27_udc.c
-@@ -1362,4 +1362,6 @@
+@@ -384,4 +384,6 @@
+ static int change_ep0_state(S1R72XXX_USBC_EP *ep, unsigned char flag);
+ static int change_epx_state(S1R72XXX_USBC_EP *ep, unsigned char flag);
++static void s1r72_giveback(S1R72XXX_USBC_EP *ep, S1R72XXX_USBC_REQ *req,
++			   int status, bool released);
+ static void request_done(S1R72XXX_USBC_EP *ep, S1R72XXX_USBC_REQ *req,
+ 	int status);
+@@ -1362,4 +1364,7 @@
  	_req->actual = 0;
  	req->send_zero = _req->zero;
 +	req->zlp_backlog = false;
++	req->zlp_chain = false;
 +	req->in_end = _req->length;
  	DEBUG_MSG("%s, len=0x%d, zero=%d, actual=%d\n",
  		__FUNCTION__, _req->length, _req->zero, _req->actual);
-@@ -2068,4 +2070,7 @@
+@@ -2068,4 +2073,7 @@
  			return IRQ_NONE;
  		}
 +		/* A level-triggered XINT stays asserted for any remaining work. */
@@ -60,7 +76,7 @@ write. Keep the same check for the final ACK on both paths.
 +			break;
  		main_irq = (rcD_RegRead8(usbc_dev, rcMainIntStat)
  			& (DevInt | FinishedPM));
-@@ -3182,4 +3187,97 @@
+@@ -3182,4 +3190,124 @@
  }
  
 +static void s1r72_arm_zlp(S1R72XXX_USBC_DEV *dev, S1R72XXX_USBC_EP *ep,
@@ -78,13 +94,40 @@ write. Keep the same check for the final ACK on both paths.
 + * as part of this transfer (S2R72V27, EPxControl bit 6).
 + */
 +static bool s1r72_in_ready(S1R72XXX_USBC_DEV *dev, S1R72XXX_USBC_EP *ep,
-+			   S1R72XXX_USBC_REQ *req)
++			   S1R72XXX_USBC_REQ *req, u8 pending, bool *raced)
 +{
++	bool tail = req && req->zlp_chain && !req->zlp_backlog &&
++		    req->send_zero == S1R72_WAIT_ZERO &&
++		    req->queue.next == &ep->queue &&
++		    pending == usbc_ep_irq_tbl[ep->ep_subname].irq_bit;
++
++	*raced = false;
++	/* A draining queue has no following writer to select the FIFO for. */
++	if (tail)
++		S1R72_EPJOINCPU_CLR(dev);
++	else
++		rcD_RegSet8(dev, ep->reg.epx.EPxJoin, S1R72_JoinCPU_Wr);
++
 +	if (req && req->send_zero == S1R72_WAIT_ZERO) {
 +		if (rcD_RegRead8(dev, ep->reg.epx.EPxControl) & S1R72_EnShortPkt) {
++			u8 ack, ctl;
++
 +			req->zlp_backlog = ep->ep_desc &&
 +				usb_endpoint_xfer_bulk(ep->ep_desc);
-+			return false;
++			if (!tail)
++				return false;
++
++			/*
++			 * The data ACK won the race. With no other endpoint
++			 * waiting, sample once for a new ACK and a completed
++			 * short packet. Leave a later ACK for the next pass.
++			 * The FIFO is already released on this path.
++			 */
++			*raced = true;
++			ack = rcD_RegRead8(dev, ep->reg.epx.EPxIntStat);
++			ctl = rcD_RegRead8(dev, ep->reg.epx.EPxControl);
++			if (!(ack & S1R72_IN_TranACK) || (ctl & S1R72_EnShortPkt))
++				return false;
 +		}
 +		/*
 +		 * The ZLP could have completed between clearing the data
@@ -158,15 +201,16 @@ write. Keep the same check for the final ACK on both paths.
 +
  /* ========================================================================= */
  /*
-@@ -3202,5 +3300,6 @@
+@@ -3202,5 +3330,7 @@
  	unsigned char	chk_ret;
  	int		handle_ret;		/* handle_ep() return value */
 -	unsigned short	dummy;
 +	bool yield_irq = false;
 +	bool served_iso = false;
++	bool raced, ready;
  
  	DEBUG_MSG("%s, enter\n", __FUNCTION__);
-@@ -3234,4 +3333,10 @@
+@@ -3234,4 +3364,10 @@
  		if (ep_num == S1R72_MAX_ENDPOINT) {
  			break;
 +		}
@@ -177,7 +221,7 @@ write. Keep the same check for the final ACK on both paths.
 +			ep_num = next;
  		}
  		epx = &usbc_dev->usbc_ep[ep_num];
-@@ -3255,25 +3360,26 @@
+@@ -3255,25 +3391,28 @@
  					S1R72_IN_TranACK);
  
 +				/* The request may have been cancelled before the IRQ. */
@@ -191,18 +235,8 @@ write. Keep the same check for the final ACK on both paths.
 +				 * data ACK freed a packet and only the ZLP remains.
 +				 * Arm it without selecting or probing the FIFO.
  				 */
-+				if (budget && served_iso &&
-+				    (epr_int & ~usbc_ep_irq_tbl[ep_num].irq_bit) &&
-+				    queued_req && queued_req->zlp_backlog &&
-+				    queued_req->queue.next == &epx->queue &&
-+				    queued_req->send_zero == S1R72_SEND_ZERO &&
-+				    queued_req->req.actual == queued_req->req.length) {
-+					s1r72_arm_zlp(usbc_dev, epx, queued_req);
-+					break;
-+				}
-+
- 				rcD_RegSet8(usbc_dev, epx->reg.epx.EPxJoin,
- 					S1R72_JoinCPU_Wr);
+-				rcD_RegSet8(usbc_dev, epx->reg.epx.EPxJoin,
+-					S1R72_JoinCPU_Wr);
 -				/* wait for coming */
 -				dummy = rsD_RegRead16(usbc_dev, rsFIFO_WrRemain);
 -				/* The request can be gone when its interrupt is handled. */
@@ -218,10 +252,24 @@ write. Keep the same check for the final ACK on both paths.
 -					/* get queue */
 -					queued_req = list_entry(epx->queue.next,
 -						S1R72XXX_USBC_REQ, queue);
-+				if (s1r72_in_ready(usbc_dev, epx, queued_req) && queued_req) {
++				if (budget && served_iso &&
++				    (epr_int & ~usbc_ep_irq_tbl[ep_num].irq_bit) &&
++				    queued_req && queued_req->zlp_backlog &&
++				    queued_req->queue.next == &epx->queue &&
++				    queued_req->send_zero == S1R72_SEND_ZERO &&
++				    queued_req->req.actual == queued_req->req.length) {
++					s1r72_arm_zlp(usbc_dev, epx, queued_req);
++					break;
++				}
++
++				ready = s1r72_in_ready(usbc_dev, epx, queued_req,
++						       epr_int, &raced);
++				if (raced && !ready)
++					break;
++				if (ready && queued_req) {
  					/* transfer completed */
  					if (queued_req->req.actual == queued_req->req.length) {
-@@ -3282,7 +3388,5 @@
+@@ -3282,7 +3421,5 @@
  								&& ((queued_req->req.length
  									% epx->wMaxPacketSize ) == 0)) {
 -							clear_epx_force_nak(usbc_dev, epx);
@@ -230,7 +278,7 @@ write. Keep the same check for the final ACK on both paths.
 +							s1r72_arm_zlp(usbc_dev, epx, queued_req);
  						} else {
  							if (s1r72_ep_is_iso(epx))
-@@ -3295,9 +3399,16 @@
+@@ -3295,11 +3432,22 @@
  							 * programs.
  							 */
 +							yield_irq = queued_req->zlp_backlog;
@@ -243,12 +291,19 @@ write. Keep the same check for the final ACK on both paths.
 +										  S1R72XXX_USBC_REQ, queue);
 +								if (yield_irq)
 +									s1r72_zlp_next(epx, next);
++								else if (queued_req->send_zero == S1R72_WAIT_ZERO &&
++									 epx->ep_desc &&
++									 usb_endpoint_xfer_bulk(epx->ep_desc))
++									next->zlp_chain = true;
  								change_epx_state(epx, S1R72_GD_EP_DIN);
 -								handle_ret = handle_ep_in(epx, NULL);
 +								handle_ret = s1r72_refill_in(epx, next);
  							}
- 							request_done(epx, queued_req, 0);
-@@ -3319,12 +3430,13 @@
+-							request_done(epx, queued_req, 0);
++							s1r72_giveback(epx, queued_req, 0, raced);
+ 						}
+ 					/* FIFO is empty and data remain in queue to be send */
+@@ -3319,12 +3467,13 @@
  							change_epx_state(epx, S1R72_GD_EP_DIN);
  						}
 -						handle_ret = handle_ep_in(epx, queued_req);
@@ -265,24 +320,56 @@ write. Keep the same check for the final ACK on both paths.
 +					return S1R72_IRQ_YIELD;
  			}
  			break;
-@@ -3704,5 +3816,5 @@
+@@ -3704,5 +3853,5 @@
  
  		/* data length to be written */
 -		access_length = queued_req->req.length - queued_req->req.actual;
 +		access_length = queued_req->in_end - queued_req->req.actual;
  		if (access_length >= fifo_remain) {
  			if (fifo_remain < max_packet) {
-@@ -3729,5 +3841,5 @@
+@@ -3729,5 +3878,5 @@
  		if (((ep->fifo_addup == FIFO_ADDUP_EVEN) && (access_length == 0)
  			/* exept zero length packet */
 -			&& (queued_req->req.length > 0))
 +			&& (queued_req->in_end > 0))
  		 || ((ep->fifo_addup == FIFO_ADDUP_ODD)  && (fifo_remain < max_fifo))) {
  			DEBUG_MSG("%s, fifo has data\n", __FUNCTION__);
-@@ -3848,5 +3960,5 @@
+@@ -3848,5 +3997,5 @@
  		DEBUG_MSG("%s, actual=%d,length=%d\n",
  			__FUNCTION__, queued_req->req.actual,queued_req->req.length);
 -		if ((queued_req->req.actual) == (queued_req->req.length)) {
 +		if (queued_req->req.actual == queued_req->in_end) {
  			if (ep->ep_subname == S1R72_GD_EP0) {
  				change_ep0_state(ep, S1R72_GD_EP_DIN_CHG);
+@@ -4514,9 +4663,10 @@
+  * @param	req;	USB device request structure.
+  * @param	status;	request complete status.
++ * @param	released;	CPU FIFO already released under the same lock.
+  * @retval	none.
+  */
+ /* ========================================================================= */
+-static void request_done(S1R72XXX_USBC_EP *ep,
+-		S1R72XXX_USBC_REQ *req, int status)
++static void s1r72_giveback(S1R72XXX_USBC_EP *ep, S1R72XXX_USBC_REQ *req,
++			   int status, bool released)
+ {
+ 	S1R72XXX_USBC_DEV	*usbc_dev;	/* USB hardware informations */
+@@ -4554,5 +4704,6 @@
+ 	 * chip allows one at a time. The caller selects its own again when it needs it.
+ 	 */
+-	S1R72_EPJOINCPU_CLR(usbc_dev);
++	if (!released)
++		S1R72_EPJOINCPU_CLR(usbc_dev);
+ 	usbc_dev->completing++;
+ 	spin_unlock(&usbc_dev->lock);
+@@ -4564,4 +4715,10 @@
+ 
+ 	DEBUG_MSG("%s, complete\n", __FUNCTION__);
++}
++
++static void request_done(S1R72XXX_USBC_EP *ep, S1R72XXX_USBC_REQ *req,
++			 int status)
++{
++	s1r72_giveback(ep, req, status, false);
+ }
+ 
