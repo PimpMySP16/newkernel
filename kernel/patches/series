@@ -129,6 +129,7 @@
 # Scheduler
 0104-sched-rest-the-fair-server-without-an-rt-limit.patch
 0225-sched-don-t-read-the-clock-before-a-remote-wakeup.patch
+0227-sched-pelt-skip-averages-that-real-time-load-does-not-use.patch
 
 # Memory
 0108-mm-keep-locked-pages-in-place-in-preemptible-kernels.patch
