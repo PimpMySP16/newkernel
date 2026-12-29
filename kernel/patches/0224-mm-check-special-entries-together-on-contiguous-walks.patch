@@ -1,0 +1,36 @@
+Subject: mm/filemap: group internal entry checks on contiguous walks
+
+Page flips on resident GEM buffers walk the same page cache on
+each pin. Check for an internal XArray entry before testing for
+zero, retry and sibling entries separately. Keep swap handling,
+folio references, reload and the returned range unchanged.
+
+---
+--- a/mm/filemap.c
++++ b/mm/filemap.c
+@@ -2199,17 +2199,15 @@
+ 
+ 	for (folio = xas_load(&xas); folio && xas.xa_index <= end;
+ 			folio = xas_next(&xas)) {
+-		if (xas_retry(&xas, folio))
+-			continue;
+-		/*
+-		 * If the entry has been swapped out, we can stop looking.
+-		 * No current caller is looking for DAX entries.
+-		 */
++		/* Retry, zero and sibling entries all use the internal tag. */
++		if (unlikely(xa_is_internal(folio))) {
++			if (xas_retry(&xas, folio))
++				continue;
++			if (xa_is_sibling(folio))
++				goto update_start;
++		}
++		/* Stop at swap entries. No caller looks for DAX entries. */
+ 		if (xa_is_value(folio))
+-			goto update_start;
+-
+-		/* If we landed in the middle of a THP, continue at its end. */
+-		if (xa_is_sibling(folio))
+ 			goto update_start;
+ 
+ 		if (!folio_try_get(folio))
