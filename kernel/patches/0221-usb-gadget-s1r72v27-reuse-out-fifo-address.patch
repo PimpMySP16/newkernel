@@ -12,27 +12,21 @@ or retry handling. Recompute the address on each new copy.
 ---
 --- a/drivers/usb/gadget/udc/s1r72v27_udc.c
 +++ b/drivers/usb/gadget/udc/s1r72v27_udc.c
-@@ -3890,5 +3890,5 @@
- 	unsigned int	access_length = 0;	/* write or read data length */
+@@ -3884,3 +3884,3 @@
  	unsigned int	remain_length;		/* queued remaining data length */
 -	unsigned int	length_ct = 0;		/* write or read data length */
 +	unsigned int	words;
  	unsigned int	retry_flag;		/* fifo read retry flag */
- 	unsigned int	fifo_remain = 0;	/* fifo remain */
-@@ -3897,9 +3897,10 @@
- 	int		ret_val = S1R72_QUEUE_REMAIN;	/* return value */
+@@ -3891,2 +3891,3 @@
  	unsigned char	chk_ret;
 +	const void __iomem	*rd_port;
  	unsigned char	call_src = S1R72_CALLED_IRQ;	/* called source */
- 
- 	DEBUG_MSG("%s, enter\n", __FUNCTION__);
+@@ -3895,3 +3896,3 @@
  
 -	usbc_dev = container_of(ep, S1R72XXX_USBC_DEV, usbc_ep[ep->ep_subname]);
 +	usbc_dev = ep->usbc_dev;
  
- 	/*
-@@ -4002,13 +4003,18 @@
- 			fifo_16 = (unsigned short*) (queued_req->req.buf
+@@ -3996,11 +3997,16 @@
  				+ queued_req->req.actual);
 -			length_ct = access_length;
 -			while (length_ct > 1) {
@@ -54,4 +48,3 @@ or retry handling. Recompute the address on each new copy.
 -			if (length_ct == 1) {
 +			if (access_length & 1) {
  				DEBUG_MSG("%s, odd\n", __FUNCTION__);
- 				fifo_8 = (unsigned char*) (queued_req->req.buf 
