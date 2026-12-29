@@ -1,27 +1,35 @@
 Subject: usb: gadget: s1r72v27: reduce the work in the IN word tail
 
-The four-word write loop leaves at most seven bytes. Write the
-remaining pair and single word from the low length bits. Keep the
-byte transfer separate and retain the existing order and width of
-each device write, including short and zero-length requests.
+After the four-word loop at most three whole words remain. Let the
+pointer stop just past the last whole word. If the original length
+was odd, that pointer already identifies the final byte. This
+avoids reloading the request buffer and offset for the byte tail.
+
+Preserve the number, width and order of FIFO accesses, the packet
+boundary calculation and all interrupt and completion handling.
 
 ---
 --- a/drivers/usb/gadget/udc/s1r72v27_udc.c
 +++ b/drivers/usb/gadget/udc/s1r72v27_udc.c
-@@ -3776,8 +3776,11 @@
+@@ -3776,11 +3776,13 @@
  		}
 -		while (length_ct > 1) {
-+		/* At most three whole words remain before the byte tail. */
-+		if (length_ct & 4) {
- 			s1r72_write_word(usbc_dev, *fifo_16++);
+-			s1r72_write_word(usbc_dev, *fifo_16++);
 -			length_ct -= 2;
 -		}
 -
 -		if (length_ct == 1) {
-+			s1r72_write_word(usbc_dev, *fifo_16++);
++		if (length_ct > 1) {
++			unsigned short *end = fifo_16 + (length_ct >> 1);
++
++			do {
++				s1r72_write_word(usbc_dev, *fifo_16++);
++			} while (fifo_16 != end);
 +		}
-+		if (length_ct & 2)
-+			s1r72_write_word(usbc_dev, *fifo_16++);
 +
 +		if (write_length & 1) {
  			DEBUG_MSG("%s, odd\n", __FUNCTION__);
+-			fifo_8 = (unsigned char*) (queued_req->req.buf 
+-				+ queued_req->req.actual+ access_length - 1);
++			fifo_8 = (unsigned char *)fifo_16;
+ 
