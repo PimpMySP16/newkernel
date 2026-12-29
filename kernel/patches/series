@@ -129,6 +129,7 @@
 # Scheduler
 0104-sched-rest-the-fair-server-without-an-rt-limit.patch
 0198-sched-pelt-share-a-checked-quotient-estimate.patch
+0213-sched-pelt-check-the-shared-multiplier-once.patch
 
 # Memory
 0108-mm-keep-locked-pages-in-place-in-preemptible-kernels.patch
@@ -143,6 +144,7 @@
 0140-mm-unmap-changed-shared-pages-in-turns.patch
 0199-rcu-queue-large-batches-on-busy-imx6q-cpus.patch
 0202-mm-skip-empty-periodic-vmstat-folds-on-imx6q.patch
+0214-mm-check-pending-vmstat-bytes-in-word-chunks.patch
 0144-hid-make-the-files-in-debugfs-optional.patch
 0147-arm-allow-32-byte-cache-lines-on-armv7.patch
 0148-arm-vfp-no-trap-when-registers-are-still-loaded.patch
