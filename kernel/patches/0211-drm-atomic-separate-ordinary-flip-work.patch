@@ -1,10 +1,11 @@
 Subject: drm/atomic: avoid preempting ordinary flip submitters on worker wakeup
 
 Use an optional per-CRTC SCHED_BATCH worker on interrupt CPUs
-at nice -12 with the shortest fair slice. A wakeup no longer asks
-to preempt an ordinary submitter. Preserve the unbound fallback on
-allocation, affinity or policy failure. Keep real-time flips on the
-vblank thread and flush both workers before shutdown.
+with the same weight as the high-priority pool. A wakeup no longer
+asks to preempt an ordinary submitter. Preserve the unbound fallback
+on allocation, affinity or policy failure. Keep real-time flips on
+the vblank thread and flush both workers before shutdown.
+
 
 ---
 --- a/include/drm/drm_atomic.h
@@ -58,14 +59,14 @@ vblank thread and flush both workers before shutdown.
  
  #include <uapi/linux/sched/types.h>
  
-@@ -293,5 +294,28 @@
+@@ -293,5 +294,26 @@
  	 */
  	set_cpus_allowed_ptr(worker->task, irq_default_affinity);
  	sched_set_fifo_low(worker->task);
 +
 +	/*
-+	 * Give short flip work more weight than normal tasks, but leave
-+	 * room for the submitter to run. Do not request preemption on wake.
++	 * Match the weight of a high-priority workqueue, without requesting
++	 * wakeup preemption of the ordinary task submitting the flip.
 +	 */
 +	worker = kthread_create_worker(0, "card%d-flip%d",
 +				       vblank->dev->primary->index,
@@ -74,9 +75,7 @@ vblank thread and flush both workers before shutdown.
 +		const struct sched_attr attr = {
 +			.size = sizeof(attr),
 +			.sched_policy = SCHED_BATCH,
-+			.sched_nice = -12,
-+			/* Request the shortest fair slice for brief flip work. */
-+			.sched_runtime = NSEC_PER_MSEC / 10,
++			.sched_nice = MIN_NICE,
 +		};
 +
 +		if (set_cpus_allowed_ptr(worker->task, irq_default_affinity) ||
