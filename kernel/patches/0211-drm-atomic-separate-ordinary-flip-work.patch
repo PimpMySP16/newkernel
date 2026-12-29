@@ -1,7 +1,7 @@
 Subject: drm/atomic: avoid preempting ordinary flip submitters on worker wakeup
 
 Use an optional per-CRTC SCHED_BATCH worker on interrupt CPUs
-with the same weight as the high-priority pool. A wakeup no longer
+at nice -12 with the default fair slice. A wakeup no longer
 asks to preempt an ordinary submitter. Preserve the unbound fallback
 on allocation, affinity or policy failure. Keep real-time flips on
 the vblank thread and flush both workers before shutdown.
@@ -65,7 +65,7 @@ the vblank thread and flush both workers before shutdown.
  	sched_set_fifo_low(worker->task);
 +
 +	/*
-+	 * Match the weight of a high-priority workqueue, without requesting
++	 * Give flip work more weight than normal tasks without requesting
 +	 * wakeup preemption of the ordinary task submitting the flip.
 +	 */
 +	worker = kthread_create_worker(0, "card%d-flip%d",
@@ -75,7 +75,7 @@ the vblank thread and flush both workers before shutdown.
 +		const struct sched_attr attr = {
 +			.size = sizeof(attr),
 +			.sched_policy = SCHED_BATCH,
-+			.sched_nice = MIN_NICE,
++			.sched_nice = -12,
 +		};
 +
 +		if (set_cpus_allowed_ptr(worker->task, irq_default_affinity) ||
