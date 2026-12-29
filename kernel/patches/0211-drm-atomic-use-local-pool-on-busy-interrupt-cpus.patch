@@ -1,0 +1,61 @@
+Subject: drm/atomic: use local workers for ordinary flips under contention
+
+Keep the real-time worker and the unbound pool for ordinary callers
+running without local competition. For a nonblocking flip without a
+modeset, use the normal-priority long work pool only on a busy interrupt
+CPU. Keep the CPU pinned across the snapshot and the enqueue.
+The runnable count is a placement hint only.
+
+---
+diff --git a/drivers/gpu/drm/drm_atomic_helper.c b/drivers/gpu/drm/drm_atomic_helper.c
+--- a/drivers/gpu/drm/drm_atomic_helper.c
++++ b/drivers/gpu/drm/drm_atomic_helper.c
+@@ -26,8 +26,10 @@
+  */
+ 
+ #include <linux/dma-fence.h>
++#include <linux/interrupt.h>
+ #include <linux/ktime.h>
+ #include <linux/sched/rt.h>
++#include <linux/sched/stat.h>
+ 
+ #include <drm/drm_atomic.h>
+ #include <drm/drm_atomic_helper.h>
+@@ -1905,10 +1907,7 @@
+ 	struct drm_crtc *crtc;
+ 	int i;
+ 
+-	/* Do not preempt an ordinary submitter with its own commit tail.
+-	 * A temporary priority boost does not change the requested policy.
+-	 */
+-	if (!rt_or_dl_task_policy(current) || !drm_dev_has_vblank(state->dev))
++	if (!drm_dev_has_vblank(state->dev))
+ 		return NULL;
+ 
+ 	for_each_oldnew_plane_in_state(state, plane, old_plane_state,
+@@ -2143,11 +2142,24 @@
+ 
+ 	drm_atomic_state_get(state);
+ 	worker = nonblock ? flip_worker(state) : NULL;
+-	if (worker) {
++	if (worker && rt_or_dl_task_policy(current)) {
+ 		kthread_init_work(&state->flip_work, flip_work);
+ 		kthread_queue_work(worker, &state->flip_work);
+ 	} else if (nonblock) {
+ 		INIT_WORK(&state->commit_work, commit_work);
++		if (worker && !state->allow_modeset) {
++			int cpu = get_cpu();
++
++			/* Keep this fair-scheduled work off the audio CPU. */
++			if (cpumask_test_cpu(cpu, irq_default_affinity) &&
++			    !single_task_running()) {
++				queue_work_on(cpu, system_long_wq,
++					      &state->commit_work);
++				put_cpu();
++				return 0;
++			}
++			put_cpu();
++		}
+ 		queue_work(system_unbound_wq, &state->commit_work);
+ 	} else {
+ 		commit_tail(state);

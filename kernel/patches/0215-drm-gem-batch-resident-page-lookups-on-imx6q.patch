@@ -1,0 +1,80 @@
+Subject: drm/gem: look up already resident shmem pages in batches on i.MX6Q
+
+A repeated pin of a resident buffer walks the same shmem mapping
+one page at a time. Take references in batches, then check each
+base page under its own lock. Retain the usual DMA32 constraint.
+If a page is missing or needs the slow path, give back all unused
+references and resume at the first unfilled slot. Reuse the batch
+already reserved for error handling.
+
+---
+diff --git a/drivers/gpu/drm/drm_gem.c b/drivers/gpu/drm/drm_gem.c
+--- a/drivers/gpu/drm/drm_gem.c
++++ b/drivers/gpu/drm/drm_gem.c
+@@ -563,6 +563,57 @@
+ 	cond_resched();
+ }
+ 
++/*
++ * Take one reference per resident base page, as shmem_read_folio_gfp()
++ * does on a cache hit. Recheck under the folio lock. Leave holes, swap,
++ * large folios and any concurrent change to the regular shmem path.
++ */
++static long drm_gem_resident_pages(struct address_space *mapping,
++				   struct page **pages, long npages,
++				   struct folio_batch *batch)
++{
++	pgoff_t start = 0;
++	long i = 0;
++	unsigned int j;
++
++	if (!IS_ENABLED(CONFIG_SOC_IMX6Q) || !IS_ENABLED(CONFIG_SHMEM) ||
++	    npages < PAGEVEC_SIZE || READ_ONCE(mapping->nrpages) < npages ||
++	    mapping->host->i_mapping != mapping || !shmem_mapping(mapping))
++		return 0;
++
++	while (i < npages) {
++		folio_batch_init(batch);
++		if (!filemap_get_folios_contig(mapping, &start, npages - 1, batch))
++			break;
++
++		for (j = 0; j < folio_batch_count(batch); j++) {
++			struct folio *folio = batch->folios[j];
++
++			if (!folio_trylock(folio))
++				goto put_rest;
++			if (unlikely(folio->mapping != mapping || folio->index != i ||
++				     folio_test_large(folio) || !folio_test_uptodate(folio) ||
++				     ((loff_t)i << PAGE_SHIFT) >= i_size_read(mapping->host))) {
++				folio_unlock(folio);
++				goto put_rest;
++			}
++			folio_unlock(folio);
++			BUG_ON(mapping_gfp_constraint(mapping, __GFP_DMA32) &&
++			       folio_pfn(folio) >= 0x00100000UL);
++			pages[i] = folio_file_page(folio, i);
++			i++;
++		}
++		if (start != i)
++			break;
++	}
++	return i;
++
++put_rest:
++	for (; j < folio_batch_count(batch); j++)
++		folio_put(batch->folios[j]);
++	return i;
++}
++
+ /**
+  * drm_gem_get_pages - helper to allocate backing pages for a GEM object
+  * from shmem
+@@ -616,7 +667,7 @@
+ 
+ 	mapping_set_unevictable(mapping);
+ 
+-	i = 0;
++	i = drm_gem_resident_pages(mapping, pages, npages, &fbatch);
+ 	while (i < npages) {
+ 		long nr;
+ 		folio = shmem_read_folio_gfp(mapping, i,
