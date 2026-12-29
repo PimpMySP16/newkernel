@@ -70,6 +70,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Keep the boot picture until the init draws (opt-in, `kernel/patches/0090`-`0092`, `initramfs/`):** with `imx_ipu_v3.boot_display_hold_ms=N` on the command line, the display the previous kernel left running stays on until the init's first frame (or N ms). `sp16-splash --release` and `sp16-app-init.sh` end the hold. Default 0: nothing changes. On an SP-16 (2026-12-20, min config, on the main of that day) there was no black gap and the init's splash was on at 0.68 s instead of 1.85 s; a short colour flash and a backlight jump remained.
 
 ### Changed
+- A timer interrupt that ends the sleep of a processor reads the slow hardware timer once before it wakes a thread. Until now it read it up to three times, and once more if the scheduler tick was stopped (patch `0226`).
 - When a real-time thread starts or stops running, the scheduler no longer works out two averages that nothing reads. Each took a software division, since the Cortex-A9 cannot divide (patch `0227`).
 - Waking a program on another processor no longer reads the hardware timer first and throws the value away. The timer is behind the slow peripheral bus, and the program that wakes another waited for it each time (patch `0225`).
 - MIDI input now checks for the end of the buffer without a software division on each message (patch `0195`).
