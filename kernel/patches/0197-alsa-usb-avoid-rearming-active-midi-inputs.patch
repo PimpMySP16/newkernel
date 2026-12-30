@@ -1,0 +1,28 @@
+Subject: ALSA: usb: avoid rearming active MIDI inputs
+
+Both poll and read trigger input, including a poll rescan after a
+message wakes a reader. The USB MIDI trigger only updates a bitmap.
+Avoid an atomic write and its exclusive access loop when the bit is
+already set. Keep the atomic set on first use and after a drain, and
+always clear on stop. Other ports share the same word.
+
+---
+--- a/sound/usb/midi.c
++++ b/sound/usb/midi.c
+@@ -1293,10 +1293,13 @@
+ {
+ 	struct snd_usb_midi *umidi = substream->rmidi->private_data;
+ 
+-	if (up)
+-		set_bit(substream->number, &umidi->input_triggered);
+-	else
++	if (up) {
++		/* Reads and poll rescans repeatedly enable the same input. */
++		if (!test_bit(substream->number, &umidi->input_triggered))
++			set_bit(substream->number, &umidi->input_triggered);
++	} else {
+ 		clear_bit(substream->number, &umidi->input_triggered);
++	}
+ }
+ 
+ static const struct snd_rawmidi_ops snd_usbmidi_output_ops = {

@@ -89,6 +89,9 @@
 0164-drm-imx-ipuv3-take-one-interrupt-per-picture.patch
 0165-drm-imx-ipuv3-don-t-report-a-new-picture-for-an-old-frame.patch
 0152-drm-imx-ipuv3-refuse-an-overlay-beside-the-screen.patch
+0207-drm-atomic-allocate-crtc-and-plane-arrays-together.patch
+0216-drm-avoid-repeated-vblank-lookups.patch
+0217-drm-atomic-check-the-debug-mask-before-building-messages.patch
 0120-drm-etnaviv-give-events-back-when-power-up-fails.patch
 0121-drm-etnaviv-cool-only-an-awake-gpu.patch
 0122-drm-etnaviv-hold-module-clocks-while-scaling.patch
@@ -132,6 +135,7 @@
 0226-time-read-the-clock-once-when-a-timer-ends-a-sleep.patch
 0227-sched-pelt-skip-averages-that-real-time-load-does-not-use.patch
 0229-sched-read-the-clock-of-a-run-queue-without-its-wrappers.patch
+0198-sched-pelt-multiply-with-a-checked-reciprocal.patch
 
 # Memory
 0108-mm-keep-locked-pages-in-place-in-preemptible-kernels.patch
@@ -164,6 +168,8 @@
 0203-alsa-rawmidi-wake-drains-on-completion.patch
 0200-alsa-rawmidi-bound-output-peek-before-copying.patch
 0231-alsa-rawmidi-shorten-the-input-of-one-message.patch
+0196-alsa-rawmidi-skip-empty-input-wakeups.patch
+0205-alsa-rawmidi-copy-input-before-reusing-ring-slots.patch
 0232-alsa-rawmidi-serve-short-sequencer-input-first.patch
 0233-alsa-seq-midi-read-more-input-at-once.patch
 0167-alsa-serial-generic-send-the-last-bytes-before-close.patch
@@ -175,6 +181,7 @@
 0204-alsa-usb-classify-midi-data-before-system-status.patch
 0206-alsa-usb-submit-midi-under-the-endpoint-lock.patch
 0212-alsa-usb-encode-one-complete-channel-message.patch
+0197-alsa-usb-avoid-rearming-active-midi-inputs.patch
 0230-alsa-usb-deliver-the-midi-packets-of-a-transfer-together.patch
 0173-usb-gadget-s1r72v27-fix-races-when-other-cpus-send-or.patch
 0174-usb-gadget-s1r72v27-refill-the-fifo-before-giving-a.patch

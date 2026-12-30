@@ -21,8 +21,8 @@ input of a stream at a time, which keeps the order.
  #include <linux/workqueue.h>
  #include <linux/device.h>
  
-@@ -70,10 +71,14 @@
- 	int buffer_ref;		/* buffer reference count */
+@@ -71,10 +72,14 @@
+ 	unsigned int taken;	/* changes when input is read or discarded */
  	/* misc */
  	wait_queue_head_t sleep;
 -	/* event handler (new bytes, input only) */
@@ -144,7 +144,7 @@ input of a stream at a time, which keeps the order.
  }
  
  static void __reset_runtime_ptrs(struct snd_rawmidi_runtime *runtime,
-@@ -639,7 +704,7 @@
+@@ -640,7 +705,7 @@
  	}
  	/* Drain input work queued after the earlier cancellation. */
  	if (substream->stream == SNDRV_RAWMIDI_STREAM_INPUT)
@@ -153,16 +153,16 @@ input of a stream at a time, which keeps the order.
  	substream->ops->close(substream);
  	if (substream->runtime->private_free)
  		substream->runtime->private_free(substream);
-@@ -1299,7 +1364,7 @@
+@@ -1310,7 +1375,7 @@
  	}
  	if (result > 0) {
  		if (runtime->event)
 -			schedule_work(&runtime->event_work);
 +			snd_rawmidi_queue_event(runtime);
- 		else if (__snd_rawmidi_ready(runtime))
- 			wake_up(&runtime->sleep);
- 	}
-@@ -2232,6 +2297,13 @@
+ 		else if (__snd_rawmidi_ready(runtime)) {
+ 			/* Pairs with poll_wait() before its readiness check. */
+ 			if (wq_has_sleeper(&runtime->sleep))
+@@ -2248,6 +2313,13 @@
  
  static int __init alsa_rawmidi_init(void)
  {
@@ -176,7 +176,7 @@ input of a stream at a time, which keeps the order.
  
  	snd_ctl_register_ioctl(snd_rawmidi_control_ioctl);
  	snd_ctl_register_ioctl_compat(snd_rawmidi_control_ioctl);
-@@ -2259,6 +2331,7 @@
+@@ -2275,6 +2347,7 @@
  {
  	snd_ctl_unregister_ioctl(snd_rawmidi_control_ioctl);
  	snd_ctl_unregister_ioctl_compat(snd_rawmidi_control_ioctl);
