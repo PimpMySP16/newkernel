@@ -1,34 +1,35 @@
 Subject: ALSA: rawmidi: copy input before reusing ring slots
 
-The user read path makes input slots available before copying the
-bytes to userspace. A receiver can wrap the write pointer and reuse
-those slots while the user copy is still in progress. The buffer
-reference only protects the allocation.
+A read gives the slots of the ring back before it copies them to the
+program. Input that arrives during the copy can overwrite them, and the
+program gets the wrong bytes.
 
-Copy a bounded span under the lock that checked readiness. Drop the
-lock before touching user memory. A complete short read needs no
-second lock or buffer reference. Keep the resize guard between spans,
-the initial threshold check and short results after a later fault.
-Kernel readers still copy directly into their destination.
-
-Use an autoremove wait entry. An ordinary wake unlinks the entry on
-the producer side, so finish_wait can skip a second queue lock.
-For an existing backlog, try larger scratch space without reclaim.
-Keep the bounded stack buffer if memory is tight. Use fixed lengths
-for the common single byte and timestamped record copies, only once
-the available and contiguous byte counts have been checked.
+Copy up to 512 bytes at a time under the lock, straight to the program. If
+its page is missing, fetch it without the lock and try again. A read that
+fails no longer loses the input. A short read takes the lock once, and an
+ordinary wakeup takes the reader off the queue.
 
 ---
 --- a/sound/core/rawmidi.c
 +++ b/sound/core/rawmidi.c
-@@ -1237,112 +1237,143 @@
+@@ -15,6 +15,7 @@
+ #include <linux/module.h>
+ #include <linux/delay.h>
+ #include <linux/mm.h>
++#include <linux/pagemap.h>
+ #include <linux/nospec.h>
+ #include <sound/rawmidi.h>
+ #include <sound/info.h>
+@@ -1320,112 +1321,112 @@
  }
  EXPORT_SYMBOL(snd_rawmidi_receive);
  
 -static long snd_rawmidi_kernel_read1(struct snd_rawmidi_substream *substream,
 -				     unsigned char __user *userbuf,
 -				     unsigned char *kernelbuf, long count)
--{
++/* The input that lies in one piece, at most count bytes. Called with the lock. */
++static size_t snd_rawmidi_input_piece(struct snd_rawmidi_runtime *runtime, size_t count)
+ {
 -	unsigned long flags;
 -	long result = 0, count1;
 -	struct snd_rawmidi_runtime *runtime = substream->runtime;
@@ -43,14 +44,19 @@ the available and contiguous byte counts have been checked.
 -			count1 = count;
 -		if (count1 > (int)runtime->avail)
 -			count1 = runtime->avail;
--
++	return min3(count, runtime->avail, runtime->buffer_size - runtime->appl_ptr);
++}
+ 
 -		/* update runtime->appl_ptr before unlocking for userbuf */
 -		appl_ptr = runtime->appl_ptr;
 -		runtime->appl_ptr += count1;
 -		if (runtime->appl_ptr == runtime->buffer_size)
 -			runtime->appl_ptr = 0;
 -		runtime->avail -= count1;
--
++static void snd_rawmidi_input_done(struct snd_rawmidi_runtime *runtime, size_t count)
++{
++	size_t pos = runtime->appl_ptr + count;
+ 
 -		if (kernelbuf)
 -			memcpy(kernelbuf + result, runtime->buffer + appl_ptr, count1);
 -		if (userbuf) {
@@ -69,26 +75,8 @@ the available and contiguous byte counts have been checked.
 -	snd_rawmidi_buffer_unref(runtime);
 -	spin_unlock_irqrestore(&substream->lock, flags);
 -	return result > 0 ? result : err;
-+/* Copy one contiguous span while holding the substream lock. */
-+static inline size_t snd_rawmidi_read_chunk(struct snd_rawmidi_runtime *runtime,
-+				     unsigned char *buf, size_t count)
-+{
-+	size_t pos = runtime->appl_ptr;
-+	size_t n = min3(count, runtime->avail, runtime->buffer_size - pos);
-+
-+	if (buf) {
-+		if (n == 1)
-+			*buf = runtime->buffer[pos];
-+		else if (n == sizeof(struct snd_rawmidi_framing_tstamp))
-+			memcpy(buf, runtime->buffer + pos,
-+			       sizeof(struct snd_rawmidi_framing_tstamp));
-+		else
-+			memcpy(buf, runtime->buffer + pos, n);
-+	}
-+	pos += n;
 +	runtime->appl_ptr = pos == runtime->buffer_size ? 0 : pos;
-+	runtime->avail -= n;
-+	return n;
++	runtime->avail -= count;
  }
  
  long snd_rawmidi_kernel_read(struct snd_rawmidi_substream *substream,
@@ -102,10 +90,11 @@ the available and contiguous byte counts have been checked.
 +	guard(spinlock_irqsave)(&substream->lock);
 +	runtime = substream->runtime;
 +	while (count > 0 && runtime->avail) {
-+		size_t n = snd_rawmidi_read_chunk(runtime, buf, count);
++		size_t n = snd_rawmidi_input_piece(runtime, count);
 +
 +		if (buf)
-+			buf += n;
++			memcpy(buf + result, runtime->buffer + runtime->appl_ptr, n);
++		snd_rawmidi_input_done(runtime, n);
 +		result += n;
 +		count -= n;
 +	}
@@ -113,6 +102,9 @@ the available and contiguous byte counts have been checked.
  }
  EXPORT_SYMBOL(snd_rawmidi_kernel_read);
  
++/* Interrupts are off while so many bytes are copied to the program. */
++#define SNDRV_RAWMIDI_READ_PIECE	512
++
  static ssize_t snd_rawmidi_read(struct file *file, char __user *buf, size_t count,
  				loff_t *offset)
  {
@@ -123,59 +115,23 @@ the available and contiguous byte counts have been checked.
 +	struct snd_rawmidi_file *rfile = file->private_data;
 +	struct snd_rawmidi_substream *substream = rfile->input;
  	struct snd_rawmidi_runtime *runtime;
--
++	ssize_t result = 0;
+ 
 -	rfile = file->private_data;
 -	substream = rfile->input;
 -	if (substream == NULL)
-+	unsigned char local[512];
-+	unsigned char *bulk __free(kfree) = NULL;
-+	unsigned char *copy = local;
-+	size_t limit = sizeof(local);
-+	const size_t frame_size = sizeof(struct snd_rawmidi_framing_tstamp);
-+	ssize_t result = 0;
-+
 +	if (!substream)
  		return -EIO;
  	runtime = substream->runtime;
  	snd_rawmidi_input_trigger(substream, 1);
 -	result = 0;
 -	while (count > 0) {
-+	if (!count)
-+		return 0;
-+
-+	/*
-+	 * A long SysEx backlog can otherwise take eight lock round trips
-+	 * per page. Availability is only a hint for choosing scratch space.
-+	 * Never wait for memory or allocate while holding the stream lock.
-+	 */
-+	if (count > sizeof(local) && READ_ONCE(runtime->avail) > sizeof(local)) {
-+		bulk = kmalloc(2048, GFP_NOWAIT | __GFP_NOWARN);
-+		if (bulk) {
-+			copy = bulk;
-+			limit = 2048;
-+		}
-+	}
-+
-+	spin_lock_irq(&substream->lock);
-+	while (!__snd_rawmidi_ready(runtime)) {
-+		DEFINE_WAIT(wait);
-+
-+		if (file->f_flags & O_NONBLOCK) {
-+			spin_unlock_irq(&substream->lock);
-+			return -EAGAIN;
-+		}
-+		prepare_to_wait(&runtime->sleep, &wait, TASK_INTERRUPTIBLE);
-+		spin_unlock_irq(&substream->lock);
-+		schedule();
-+		finish_wait(&runtime->sleep, &wait);
-+		if (rfile->rmidi->card->shutdown)
-+			return -ENODEV;
-+		if (signal_pending(current))
-+			return -ERESTARTSYS;
- 		spin_lock_irq(&substream->lock);
+-		spin_lock_irq(&substream->lock);
 -		while (!__snd_rawmidi_ready(runtime)) {
 -			wait_queue_entry_t wait;
--
++	if (!count)
++		return 0;
+ 
 -			if ((file->f_flags & O_NONBLOCK) != 0 || result > 0) {
 -				spin_unlock_irq(&substream->lock);
 -				return result > 0 ? result : -EAGAIN;
@@ -183,7 +139,11 @@ the available and contiguous byte counts have been checked.
 -			init_waitqueue_entry(&wait, current);
 -			add_wait_queue(&runtime->sleep, &wait);
 -			set_current_state(TASK_INTERRUPTIBLE);
-+		if (!runtime->avail) {
++	spin_lock_irq(&substream->lock);
++	while (!__snd_rawmidi_ready(runtime)) {
++		DEFINE_WAIT(wait);
++
++		if (file->f_flags & O_NONBLOCK) {
  			spin_unlock_irq(&substream->lock);
 -			schedule();
 -			remove_wait_queue(&runtime->sleep, &wait);
@@ -196,24 +156,9 @@ the available and contiguous byte counts have been checked.
 -				spin_unlock_irq(&substream->lock);
 -				return result > 0 ? result : -EIO;
 -			}
--		}
-+			return -EIO;
-+		}
-+	}
-+
-+	/*
-+	 * Input can reuse the slots as soon as we drop the lock. A buffer
-+	 * reference protects the allocation, but not the bytes in it.
-+	 * Keep the reference between chunks so a resize cannot split a read.
-+	 */
-+	while (runtime->avail) {
-+		size_t n = snd_rawmidi_read_chunk(runtime, copy,
-+						  min(count, limit));
-+		int err;
-+
-+		count -= n;
-+		if (count)
-+			snd_rawmidi_buffer_ref(runtime);
++			return -EAGAIN;
+ 		}
++		prepare_to_wait(&runtime->sleep, &wait, TASK_INTERRUPTIBLE);
  		spin_unlock_irq(&substream->lock);
 -		count1 = snd_rawmidi_kernel_read1(substream,
 -						  (unsigned char __user *)buf,
@@ -224,30 +169,47 @@ the available and contiguous byte counts have been checked.
 -		result += count1;
 -		buf += count1;
 -		count -= count1;
--	}
-+
-+		/* A single timestamped frame needs no partial-read handling. */
-+		if (n == frame_size && !count && !result) {
-+			if (copy_to_user(buf, copy, frame_size))
-+				return -EFAULT;
-+			return n;
++		schedule();
++		finish_wait(&runtime->sleep, &wait);
++		if (rfile->rmidi->card->shutdown)
++			return -ENODEV;
++		if (signal_pending(current))
++			return -ERESTARTSYS;
++		spin_lock_irq(&substream->lock);
++		if (!runtime->avail) {
++			spin_unlock_irq(&substream->lock);
++			return -EIO;
 +		}
-+		if (n == 1)
-+			err = put_user(copy[0], buf + result);
-+		else
-+			err = copy_to_user(buf + result, copy, n) ? -EFAULT : 0;
-+		if (!err)
-+			result += n;
-+		else if (!result)
-+			result = err;
-+		if (!count)
-+			return result;
++	}
 +
++	/*
++	 * New input may overwrite these bytes as soon as they are given back,
++	 * so copy them under the lock. That can't wait for a missing page.
++	 */
++	while (runtime->avail) {
++		size_t n = snd_rawmidi_input_piece(runtime, min(count, SNDRV_RAWMIDI_READ_PIECE));
++
++		if (likely(!copy_to_user_nofault(buf + result, runtime->buffer + runtime->appl_ptr, n))) {
++			snd_rawmidi_input_done(runtime, n);
++			result += n;
++			count -= n;
++			if (!count || !runtime->avail)
++				break;
++			spin_unlock_irq(&substream->lock);
++			spin_lock_irq(&substream->lock);
++			continue;
++		}
++		snd_rawmidi_buffer_ref(runtime);
++		spin_unlock_irq(&substream->lock);
++		n = fault_in_writeable(buf + result, n);
 +		spin_lock_irq(&substream->lock);
 +		snd_rawmidi_buffer_unref(runtime);
-+		if (err)
++		if (n) {
++			if (!result)
++				result = -EFAULT;
 +			break;
-+	}
++		}
+ 	}
 +	spin_unlock_irq(&substream->lock);
  	return result;
  }

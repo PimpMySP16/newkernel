@@ -1,0 +1,90 @@
+Subject: sched/pelt: multiply with a checked reciprocal on i.MX6Q
+
+Each update of a load average divides up to three sums by the same
+number, one of 1024. The Cortex-A9 can't divide, so each one is a call.
+
+Work out the reciprocal of that number without a division, check that it
+is exact, and multiply. The result is at most one too low, which one
+subtraction shows. A sum of more than 32 bits still takes a division, but
+only that sum. The averages stay the same to the last bit.
+
+---
+--- a/kernel/sched/pelt.c
++++ b/kernel/sched/pelt.c
+@@ -227,6 +227,44 @@
+ 		return 0;
+ 
+ 	return 1;
++}
++
++/*
++ * The Cortex-A9 can't divide, so each division by the PELT divider is a call.
++ * Return floor(2^32 / divider) to multiply with instead, or 0 to divide.
++ */
++static __always_inline u32 pelt_mult(u32 divider)
++{
++	u32 mult;
++
++	if (!IS_ENABLED(CONFIG_SOC_IMX6Q))
++		return 0;
++
++	/*
++	 * Over the 1024 dividers, 2^32 / divider falls by just under two per
++	 * step. Start on that line and correct it by the remaining error.
++	 */
++	mult = U32_MAX / PELT_MIN_DIVIDER - 2 * (divider - PELT_MIN_DIVIDER);
++	mult += ((u64)mult * (0U - mult * divider)) >> 32;
++	if (0U - mult * divider >= divider)
++		mult++;
++
++	/* A divider out of range must not give a wrong average. */
++	if (unlikely((1ULL << 32) - (u64)mult * divider >= divider))
++		return 0;
++	return mult;
++}
++
++static __always_inline unsigned long pelt_div(u64 sum, u32 divider, u32 mult)
++{
++	u32 low = sum, q;
++
++	if (unlikely(upper_32_bits(sum)))
++		return div_u64(sum, divider);
++
++	/* At most one too low, because mult is rounded down */
++	q = ((u64)low * mult) >> 32;
++	return q + (low - q * divider >= divider);
+ }
+ 
+ /*
+@@ -257,10 +295,18 @@
+ ___update_load_avg(struct sched_avg *sa, unsigned long load)
+ {
+ 	u32 divider = get_pelt_divider(sa);
++	u32 mult = pelt_mult(divider);
+ 
+ 	/*
+ 	 * Step 2: update *_avg.
+ 	 */
++	if (likely(mult)) {
++		sa->load_avg = pelt_div(load * sa->load_sum, divider, mult);
++		sa->runnable_avg = pelt_div(sa->runnable_sum, divider, mult);
++		WRITE_ONCE(sa->util_avg, pelt_div(sa->util_sum, divider, mult));
++		return;
++	}
++
+ 	sa->load_avg = div_u64(load * sa->load_sum, divider);
+ 	sa->runnable_avg = div_u64(sa->runnable_sum, divider);
+ 	WRITE_ONCE(sa->util_avg, sa->util_sum / divider);
+@@ -273,7 +319,11 @@
+ static __always_inline void
+ ___update_util_avg(struct sched_avg *sa)
+ {
+-	WRITE_ONCE(sa->util_avg, sa->util_sum / get_pelt_divider(sa));
++	u32 divider = get_pelt_divider(sa);
++	u32 mult = pelt_mult(divider);
++
++	WRITE_ONCE(sa->util_avg, mult ? pelt_div(sa->util_sum, divider, mult) :
++					sa->util_sum / divider);
+ }
+ 
+ /*

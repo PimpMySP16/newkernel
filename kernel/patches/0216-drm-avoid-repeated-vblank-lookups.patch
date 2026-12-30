@@ -1,0 +1,215 @@
+Subject: drm: avoid repeated lookups during the vblank interrupt
+
+If the CRTC has no hardware counter, both counter reads would return
+zero. Sample the timestamp once and keep the normal retry loop for
+hardware counters. Avoid dividing for a single frame interval.
+
+Check for waiters before waking the vblank queue. Check the debug mask
+before loading arguments on the flip path. With dynamic debugging,
+leave the decision to the per-site checks.
+
+Skip the tracing lookup and work list scan when unused. Check for event
+waiters after publishing the event, with the barrier paired with the
+one in poll_wait or prepare_to_wait_event.
+
+---
+diff --git a/drivers/gpu/drm/drm_vblank.c b/drivers/gpu/drm/drm_vblank.c
+--- a/drivers/gpu/drm/drm_vblank.c
++++ b/drivers/gpu/drm/drm_vblank.c
+@@ -154,6 +154,10 @@
+ #define DRM_REDUNDANT_VBLIRQ_THRESH_NS 1000000
+ 
+ static bool
++drm_crtc_get_last_vbltimestamp(struct drm_crtc *crtc, ktime_t *tvblank,
++			       bool in_vblank_irq);
++
++static bool
+ drm_get_last_vbltimestamp(struct drm_device *dev, unsigned int pipe,
+ 			  ktime_t *tvblank, bool in_vblank_irq);
+ 
+@@ -269,6 +273,15 @@
+ 	store_vblank(dev, pipe, 1, t_vblank, cur_vblank);
+ 
+ 	spin_unlock(&dev->vblank_time_lock);
++}
++
++/* DIV_ROUND_CLOSEST_ULL rounds up at half a frame. */
++static inline u32 drm_vblank_intervals(u64 elapsed, int period)
++{
++	if (likely(period > 0 && elapsed - (period - period / 2) < (u32)period))
++		return 1;
++
++	return DIV_ROUND_CLOSEST_ULL(elapsed, period);
+ }
+ 
+ /*
+@@ -287,6 +300,7 @@
+ 				    bool in_vblank_irq)
+ {
+ 	struct drm_vblank_crtc *vblank = drm_vblank_crtc(dev, pipe);
++	struct drm_crtc *crtc = drm_crtc_from_index(dev, pipe);
+ 	u32 cur_vblank, diff;
+ 	bool rc;
+ 	ktime_t t_vblank;
+@@ -306,10 +320,16 @@
+ 	 * updating its hardware counter while we are retrieving the
+ 	 * corresponding vblank timestamp.
+ 	 */
+-	do {
+-		cur_vblank = __get_vblank_counter(dev, pipe);
+-		rc = drm_get_last_vbltimestamp(dev, pipe, &t_vblank, in_vblank_irq);
+-	} while (cur_vblank != __get_vblank_counter(dev, pipe) && --count > 0);
++	if (!max_vblank_count && crtc && !crtc->funcs->get_vblank_counter) {
++		cur_vblank = 0;
++		rc = drm_crtc_get_last_vbltimestamp(crtc, &t_vblank, in_vblank_irq);
++	} else {
++		do {
++			cur_vblank = __get_vblank_counter(dev, pipe);
++			rc = drm_crtc_get_last_vbltimestamp(crtc, &t_vblank,
++							   in_vblank_irq);
++		} while (cur_vblank != __get_vblank_counter(dev, pipe) && --count > 0);
++	}
+ 
+ 	if (max_vblank_count) {
+ 		/* trust the hw counter when it's around */
+@@ -323,11 +343,12 @@
+ 		 * frame/field duration.
+ 		 */
+ 
+-		drm_dbg_vbl(dev, "crtc %u: Calculating number of vblanks."
+-			    " diff_ns = %lld, framedur_ns = %d)\n",
+-			    pipe, (long long)diff_ns, framedur_ns);
+-
+-		diff = DIV_ROUND_CLOSEST_ULL(diff_ns, framedur_ns);
++		if (__drm_debug_enabled(DRM_UT_VBL))
++			drm_dbg_vbl(dev, "crtc %u: Calculating number of vblanks."
++				    " diff_ns = %lld, framedur_ns = %d)\n",
++				    pipe, (long long)diff_ns, framedur_ns);
++
++		diff = drm_vblank_intervals(diff_ns, framedur_ns);
+ 
+ 		if (diff == 0 && in_vblank_irq)
+ 			drm_dbg_vbl(dev, "crtc %u: Redundant vblirq ignored\n",
+@@ -353,10 +374,11 @@
+ 		diff = 1;
+ 	}
+ 
+-	drm_dbg_vbl(dev, "updating vblank count on crtc %u:"
+-		    " current=%llu, diff=%u, hw=%u hw_last=%u\n",
+-		    pipe, (unsigned long long)atomic64_read(&vblank->count),
+-		    diff, cur_vblank, vblank->last);
++	if (__drm_debug_enabled(DRM_UT_VBL))
++		drm_dbg_vbl(dev, "updating vblank count on crtc %u:"
++			    " current=%llu, diff=%u, hw=%u hw_last=%u\n",
++			    pipe, (unsigned long long)atomic64_read(&vblank->count),
++			    diff, cur_vblank, vblank->last);
+ 
+ 	if (diff == 0) {
+ 		drm_WARN_ON_ONCE(dev, cur_vblank != vblank->last);
+@@ -1564,7 +1586,7 @@
+ 
+ 	diff_ns = ktime_to_ns(ktime_sub(t_vblank, vblank->time));
+ 	if (framedur_ns)
+-		diff = DIV_ROUND_CLOSEST_ULL(diff_ns, framedur_ns);
++		diff = drm_vblank_intervals(diff_ns, framedur_ns);
+ 
+ 
+ 	drm_dbg_vbl(dev,
+@@ -1874,8 +1896,6 @@
+ 
+ static void drm_handle_vblank_events(struct drm_device *dev, unsigned int pipe)
+ {
+-	struct drm_crtc *crtc = drm_crtc_from_index(dev, pipe);
+-	bool high_prec = false;
+ 	struct drm_pending_vblank_event *e, *t;
+ 	ktime_t now;
+ 	u64 seq;
+@@ -1890,18 +1910,21 @@
+ 		if (!drm_vblank_passed(seq, e->sequence))
+ 			continue;
+ 
+-		drm_dbg_core(dev, "vblank event on %llu, current %llu\n",
+-			     e->sequence, seq);
++		if (__drm_debug_enabled(DRM_UT_CORE))
++			drm_dbg_core(dev, "vblank event on %llu, current %llu\n",
++				     e->sequence, seq);
+ 
+ 		list_del(&e->base.link);
+ 		drm_vblank_put(dev, pipe);
+ 		send_vblank_event(dev, e, seq, now);
+ 	}
+ 
+-	if (crtc && crtc->funcs->get_vblank_timestamp)
+-		high_prec = true;
+-
+-	trace_drm_vblank_event(pipe, seq, now, high_prec);
++	if (trace_drm_vblank_event_enabled()) {
++		struct drm_crtc *crtc = drm_crtc_from_index(dev, pipe);
++		bool high_prec = crtc && crtc->funcs->get_vblank_timestamp;
++
++		trace_drm_vblank_event(pipe, seq, now, high_prec);
++	}
+ }
+ 
+ /**
+@@ -1945,7 +1968,9 @@
+ 
+ 	spin_unlock(&dev->vblank_time_lock);
+ 
+-	wake_up(&vblank->queue);
++	/* Pair with the barrier in prepare_to_wait_event(). */
++	if (wq_has_sleeper(&vblank->queue))
++		wake_up(&vblank->queue);
+ 
+ 	/* With instant-off, we defer disabling the interrupt until after
+ 	 * we finish processing the following vblank after all events have
+@@ -1957,7 +1982,8 @@
+ 		       !atomic_read(&vblank->refcount));
+ 
+ 	drm_handle_vblank_events(dev, pipe);
+-	drm_handle_vblank_works(vblank);
++	if (!list_empty(&vblank->pending_work))
++		drm_handle_vblank_works(vblank);
+ 
+ 	spin_unlock_irqrestore(&dev->event_lock, irqflags);
+ 
+diff --git a/drivers/gpu/drm/drm_file.c b/drivers/gpu/drm/drm_file.c
+--- a/drivers/gpu/drm/drm_file.c
++++ b/drivers/gpu/drm/drm_file.c
+@@ -753,8 +753,9 @@
+ 	list_del(&e->pending_link);
+ 	list_add_tail(&e->link,
+ 		      &e->file_priv->event_list);
+-	wake_up_interruptible_poll(&e->file_priv->event_wait,
+-		EPOLLIN | EPOLLRDNORM);
++	if (wq_has_sleeper(&e->file_priv->event_wait))
++		wake_up_interruptible_poll(&e->file_priv->event_wait,
++					   EPOLLIN | EPOLLRDNORM);
+ }
+ 
+ /**
+diff --git a/drivers/gpu/drm/drm_mode_object.c b/drivers/gpu/drm/drm_mode_object.c
+--- a/drivers/gpu/drm/drm_mode_object.c
++++ b/drivers/gpu/drm/drm_mode_object.c
+@@ -194,7 +194,9 @@
+ void drm_mode_object_put(struct drm_mode_object *obj)
+ {
+ 	if (obj->free_cb) {
+-		DRM_DEBUG("OBJ ID: %d (%d)\n", obj->id, kref_read(&obj->refcount));
++		if (__drm_debug_enabled(DRM_UT_CORE))
++			DRM_DEBUG("OBJ ID: %d (%d)\n", obj->id,
++				  kref_read(&obj->refcount));
+ 		kref_put(&obj->refcount, obj->free_cb);
+ 	}
+ }
+@@ -211,7 +213,9 @@
+ void drm_mode_object_get(struct drm_mode_object *obj)
+ {
+ 	if (obj->free_cb) {
+-		DRM_DEBUG("OBJ ID: %d (%d)\n", obj->id, kref_read(&obj->refcount));
++		if (__drm_debug_enabled(DRM_UT_CORE))
++			DRM_DEBUG("OBJ ID: %d (%d)\n", obj->id,
++				  kref_read(&obj->refcount));
+ 		kref_get(&obj->refcount);
+ 	}
+ }
