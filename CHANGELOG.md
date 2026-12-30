@@ -82,6 +82,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - USB MIDI output looks up the packet format once per group of queued bytes, keeping the same standard and Midiman formats (patch `0201`).
 - USB MIDI output checks the status bit before handling system commands, shortening the path for data bytes (patch `0204`).
 - USB MIDI output reuses the endpoint lock to submit queued data on writes and completions (patch `0206`).
+- Each new picture and each display interrupt takes fewer instructions. The kernel no longer looks up a frame counter that the display doesn't have, wakes nobody if nobody waits, and skips the arguments of debug messages that are switched off (patches `0207`, `0216` and `0217`). Not run on a unit yet.
 - Encode one complete three-byte channel message at a time when possible. Keep the byte parser for split messages and interleaved real-time data (patch `0212`).
 - USB MIDI input hands all packets of a transfer to the program at once. Until now each packet of up to three bytes took the lock and woke the program again. Dense input delays other programs less, also those with a higher priority. Each packet is read from uncached memory with one access instead of up to four (patch `0230`). `tests/usb-midi-receive.py` runs the driver's code. Not run on a unit yet.
 - A single MIDI message takes fewer instructions on the way in, over USB and on the DIN port (patch `0231`).
