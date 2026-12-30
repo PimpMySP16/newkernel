@@ -1,0 +1,25 @@
+Subject: sched: don't read the clock before waking a task on another CPU
+
+ttwu_queue_wakelist() reads the clock and drops the value before it puts the
+task on the list of the other CPU and interrupts it. The read brings the clocks
+of two CPUs together where each CPU has its own. i.MX6 has one timer for all
+CPUs, and sched_clock_cpu() does nothing there but read it. The timer is behind
+the peripheral bus, so the task that wakes another waits for the bus each time,
+and so does the task it wakes.
+
+Read the clock only where CPUs have clocks to bring together.
+
+---
+--- a/kernel/sched/core.c
++++ b/kernel/sched/core.c
+@@ -3949,7 +3949,9 @@
+ static bool ttwu_queue_wakelist(struct task_struct *p, int cpu, int wake_flags)
+ {
+ 	if (sched_feat(TTWU_QUEUE) && ttwu_queue_cond(p, cpu)) {
+-		sched_clock_cpu(cpu); /* Sync clocks across CPUs */
++		/* Sync clocks across CPUs, unless they all read the same one. */
++		if (IS_ENABLED(CONFIG_HAVE_UNSTABLE_SCHED_CLOCK))
++			sched_clock_cpu(cpu);
+ 		__ttwu_queue_wakelist(p, cpu, wake_flags);
+ 		return true;
+ 	}

@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * DJS-1000 with the screen, touch strip, audio, Ethernet, USB and MIDI enabled.
- * Apps start on this tree. The diagnostic tree keeps them off, so boot that
- * one first on a new unit.
+ * DJS-1000 with the screen, GPU, touch strip, audio, Ethernet, USB, MIDI and
+ * internal storage enabled. Apps start on this tree. The diagnostic tree keeps
+ * them off, so boot that one first on a new unit.
  *
  * Wiring from Pioneer's GPL 3.0.101 board file and drivers.
  */
 
-#include "imx6q-djs1000.dts"
+/dts-v1/;
+
+#include "imx6q-djs1000.dtsi"
 #include "imx6q-pioneer-cwx4352.dtsi"
 #include "imx6q-pioneer-audio.dtsi"
 #include "imx6q-pioneer-midi.dtsi"
+#include "imx6q-pioneer-power.dtsi"
 
 /*
  * FEC faces a switch, not a PHY. Its side of the link is fixed, so the carrier

@@ -1,0 +1,29 @@
+Subject: sched: read the clock of a run queue without its wrappers
+
+Each update of a run queue's clock calls sched_clock_cpu(), which checks that the
+clock runs and calls sched_clock(), which disables preemption around the actual
+reading. The caller holds the lock of the run queue with interrupts off, so
+nothing can preempt it.
+
+If all CPUs share one clock, call the reading itself with local_clock_noinstr(),
+which exists for callers that cannot be preempted.
+
+sched_clock_cpu() also returns 0 until sched_clock_init() has run early in the
+boot. Without it, the clocks of the run queues start a moment earlier.
+
+---
+--- a/kernel/sched/core.c
++++ b/kernel/sched/core.c
+@@ -815,7 +815,11 @@
+ 	rq->clock_update_flags |= RQCF_UPDATED;
+ #endif
+ 
+-	delta = sched_clock_cpu(cpu_of(rq)) - rq->clock;
++	/* The lock keeps interrupts off, which is all that the wrappers add. */
++	if (IS_ENABLED(CONFIG_HAVE_UNSTABLE_SCHED_CLOCK))
++		delta = sched_clock_cpu(cpu_of(rq)) - rq->clock;
++	else
++		delta = local_clock_noinstr() - rq->clock;
+ 	if (delta < 0)
+ 		return;
+ 	rq->clock += delta;

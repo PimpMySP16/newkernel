@@ -1,0 +1,30 @@
+Subject: ALSA: rawmidi: avoid division on every output byte
+
+On Cortex-A9 the remainder operation calls a software division helper.
+A write copies at most the space up to the end of the ring, so the
+pointer can only reach the end. An acknowledgement can cross the end.
+Keep the remainder operation for that case.
+
+---
+--- a/sound/core/rawmidi.c
++++ b/sound/core/rawmidi.c
+@@ -1447,7 +1447,8 @@
+ 	snd_BUG_ON(runtime->avail + count > runtime->buffer_size);
+ 	count = get_aligned_size(runtime, count);
+ 	runtime->hw_ptr += count;
+-	runtime->hw_ptr %= runtime->buffer_size;
++	if (runtime->hw_ptr >= runtime->buffer_size)
++		runtime->hw_ptr %= runtime->buffer_size;
+ 	runtime->avail += count;
+ 	substream->bytes += count;
+ 	if (count > 0) {
+@@ -1553,7 +1554,8 @@
+ 		memcpy(runtime->buffer + runtime->appl_ptr,
+ 		       kernelbuf + result, count1);
+ 		runtime->appl_ptr += count1;
+-		runtime->appl_ptr %= runtime->buffer_size;
++		if (runtime->appl_ptr == runtime->buffer_size)
++			runtime->appl_ptr = 0;
+ 		runtime->avail -= count1;
+ 		result += count1;
+ 		count -= count1;

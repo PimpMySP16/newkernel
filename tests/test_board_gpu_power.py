@@ -248,23 +248,6 @@ class TestGpuStockGatingPatch(PatchSandboxMixin, unittest.TestCase):
 
 
 class TestGpuPowerDts(unittest.TestCase):
-    def test_source_gates_pd_pu_and_enables_gpu_cores(self) -> None:
-        dts = DTS_PATH.read_text(encoding="utf-8")
-        self.assertNotRegex(dts, r"/delete-node/\s+power-domain@1\s*;")
-        pd_pu = extract_block(dts, "&pd_pu {")
-        self.assertIn("pioneer,stock-gating;", pd_pu)
-        self.assertNotIn("pioneer,always-on;", pd_pu)
-        for node in ("&gpu_3d {", "&gpu_2d {", "&gpu_vg {"):
-            block = extract_block(dts, node)
-            self.assertIn('status = "okay";', block)
-            self.assertNotIn("/delete-property/ power-domains", block)
-        reg_pu = extract_block(dts, "&reg_pu {")
-        for prop in ("pioneer,force-ldo-bypass;", "regulator-allow-bypass;"):
-            self.assertIn(prop, reg_pu)
-        # gated with the domain (its only consumer), so never always-on here
-        self.assertNotIn("regulator-always-on;", reg_pu)
-        self.assertRegex(reg_pu, r"pioneer,brownout-enable-bit\s*=\s*<13>;")
-
     def test_compiled_dtb_when_headers_present(self) -> None:
         linux = find_linux_src()
         if linux is None or shutil.which("dtc") is None or shutil.which("cpp") is None:
@@ -297,6 +280,7 @@ class TestGpuPowerDts(unittest.TestCase):
             self.assertIn("power-domains = <", gpu)
         vddpu = extract_block(tree, "regulator-vddpu {")
         self.assertIn("pioneer,force-ldo-bypass;", vddpu)
+        self.assertIn("regulator-allow-bypass;", vddpu)
         self.assertNotIn("regulator-always-on;", vddpu)
         self.assertIn("pioneer,brownout-enable-bit = <0x0d>;", vddpu)
 
