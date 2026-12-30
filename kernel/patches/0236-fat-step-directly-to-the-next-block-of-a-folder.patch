@@ -1,0 +1,70 @@
+Subject: fat: step directly to the next block of a folder
+
+A walk through a folder looked up every block from scratch: the cluster in
+the FAT cache, and the buffer in the page cache. With blocks of 512 bytes, a
+folder with 4000 files has hundreds of them.
+
+Within a cluster the blocks follow each other on the disk, so there is no need
+to look up the cluster. And up to eight buffers share a page. If the next one is
+loaded, take it from there. The reference to the current buffer keeps the
+others of the page from being freed, so take the new one before releasing it.
+
+Mark the page as accessed for each block, as sb_bread() does, so that it stays
+in memory for as long as before. Reading ahead at the start of each cluster
+does not change.
+
+---
+--- a/fs/fat/dir.c
++++ b/fs/fat/dir.c
+@@ -83,10 +83,33 @@
+ 			  struct buffer_head **bh, struct msdos_dir_entry **de)
+ {
+ 	struct super_block *sb = dir->i_sb;
++	struct buffer_head *following;
+ 	sector_t phys, iblock;
+ 	unsigned long mapped_blocks;
+ 	int err, offset;
+ 
++	/*
++	 * *bh is the block before *pos. Within a cluster, the next one follows it
++	 * on the disk, and often also in the page cache. The reference to *bh
++	 * keeps the buffers of the page.
++	 */
++	iblock = *pos >> sb->s_blocksize_bits;
++	if (*bh && (iblock & (MSDOS_SB(sb)->sec_per_clus - 1)) &&
++	    *pos < dir->i_size) {
++		phys = (*bh)->b_blocknr + 1;
++		following = (*bh)->b_this_page;
++		if (following->b_blocknr == phys && buffer_mapped(following) &&
++		    buffer_uptodate(following)) {
++			touch_buffer(following);
++			get_bh(following);
++			brelse(*bh);
++			*bh = following;
++			goto found;
++		}
++		brelse(*bh);
++		goto read;
++	}
++
+ next:
+ 	brelse(*bh);
+ 	*bh = NULL;
+@@ -96,7 +119,7 @@
+ 		return -1;	/* beyond EOF or error */
+ 
+ 	fat_dir_readahead(dir, iblock, phys);
+-
++read:
+ 	*bh = sb_bread(sb, phys);
+ 	if (*bh == NULL) {
+ 		fat_msg_ratelimit(sb, KERN_ERR,
+@@ -105,7 +128,7 @@
+ 		*pos = (iblock + 1) << sb->s_blocksize_bits;
+ 		goto next;
+ 	}
+-
++found:
+ 	offset = *pos & (sb->s_blocksize - 1);
+ 	*pos += sizeof(struct msdos_dir_entry);
+ 	*de = (struct msdos_dir_entry *)((*bh)->b_data + offset);
