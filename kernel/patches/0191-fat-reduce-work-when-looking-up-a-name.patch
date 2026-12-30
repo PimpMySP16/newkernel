@@ -16,6 +16,9 @@ comparison. If the slot is still in the same block, keep the buffer. The
 last byte that was read tells the block, since the cursor can already point
 at the next one. If the name spans two blocks, read it again as before.
 
+Keep the search loop out of the function with the full comparison. Together
+they need more registers than there are.
+
 ---
 --- a/fs/fat/dir.c
 +++ b/fs/fat/dir.c
@@ -77,9 +80,21 @@ at the next one. If the name spans two blocks, read it again as before.
  			return true;
  	}
  	return false;
-@@ -557,28 +556,28 @@
- 			   struct buffer_head **bh, struct msdos_dir_entry **de,
- 			   const unsigned char *name, int len)
+@@ -551,34 +550,36 @@
+ /*
+  * Step over the entries that are not NAME for sure. Stop at the first slot of one
+  * that may be, or that looks odd. Return -1 at END or at the end of the
+- * directory.
++ * directory. This is not inline, so that this loop and the one of the full
++ * comparison both have enough registers.
+  */
+-static int fat_skip_others(struct inode *dir, loff_t *pos, loff_t end,
+-			   struct buffer_head **bh, struct msdos_dir_entry **de,
+-			   const unsigned char *name, int len)
++static noinline int fat_skip_others(struct inode *dir, loff_t *pos, loff_t end,
++				    struct buffer_head **bh,
++				    struct msdos_dir_entry **de,
++				    const unsigned char *name, int len)
  {
 -	struct msdos_sb_info *sbi = MSDOS_SB(dir->i_sb);
 -
@@ -114,7 +129,7 @@ at the next one. If the name spans two blocks, read it again as before.
  			if (fat_get_entry_eod(dir, pos, bh, de) < 0)
  				return -1;
  			ds = (void *)*de;
-@@ -586,10 +585,23 @@
+@@ -586,10 +587,23 @@
  				break;
  		}
  		if (differs && (*de)->attr != ATTR_EXT &&
