@@ -1,0 +1,169 @@
+Subject: fat: do less work when looking up a name
+
+A search in a large folder compares the name with thousands of entries.
+
+For each letter the kernel read two bytes from the case table. But upper and
+lower case of an ASCII letter differ in one bit. Look only once whether the
+table treats both as the same, and compare without it. This is right for all
+tables but the Mac ones. They turn every letter into the same one, and a
+name then matches any other of the same length. Now most of these wrong
+matches are gone.
+
+The first long slot has an id from 0x41 to 0x54. Take the flag off and check
+the range once.
+
+After a possible match the kernel goes back to the first slot, for the full
+comparison. If the slot is still in the same block, keep the buffer. The
+last byte that was read tells the block, since the cursor can already point
+at the next one. If the name spans two blocks, read it again as before.
+
+Keep the search loop out of the function with the full comparison. Together
+they need more registers than there are.
+
+---
+--- a/fs/fat/dir.c
++++ b/fs/fat/dir.c
+@@ -503,33 +503,36 @@
+  */
+ static inline bool fat_ascii_alnum(unsigned int c)
+ {
+-	return c < 0x80 && ((c | 0x20) - 'a' < 26 || c - '0' < 10);
++	return (c | 0x20) - 'a' < 26 || c - '0' < 10;
+ }
+ 
+-static bool fat_short_differs(struct msdos_sb_info *sbi,
+-			      const struct msdos_dir_entry *de,
+-			      const unsigned char *name, int len)
++/*
++ * C is a letter or digit, and not N. Upper and lower case differ in one bit, so
++ * there is no need to look up each letter. CASE_BIT is that bit if both count as
++ * the same, or 0.
++ */
++static inline bool fat_ascii_differs(unsigned int c, unsigned int n,
++				     unsigned int case_bit)
+ {
+-	struct nls_table *nls = sbi->nls_io;
+-	unsigned char c, want;
++	return ((c ^ n) & ~case_bit) && fat_ascii_alnum(c);
++}
++
++static inline bool fat_short_differs(const struct msdos_dir_entry *de,
++				     const unsigned char *name, int len)
++{
+ 	int i;
+ 
++	/* The name may be shown in lower case. */
+ 	for (i = 0; i < 8 && fat_ascii_alnum(de->name[i]); i++) {
+-		if (i >= len)
++		if (i >= len || fat_ascii_differs(de->name[i], name[i], 0x20))
+ 			return true;
+-		/* The name may be shown in lower case. */
+-		c = de->name[i];
+-		want = nls_tolower(nls, name[i]);
+-		if (nls_tolower(nls, c) != want &&
+-		    nls_tolower(nls, nls_tolower(sbi->nls_disk, c)) != want)
+-			return true;
+ 	}
+ 	return false;
+ }
+ 
+-static bool fat_slot_differs(struct nls_table *nls,
+-			     const struct msdos_dir_slot *ds, int slot,
+-			     const unsigned char *name, int len)
++static bool fat_slot_differs(const struct msdos_dir_slot *ds, int slot,
++			     const unsigned char *name, int len,
++			     unsigned int case_bit)
+ {
+ 	int i, pos = slot * 13;
+ 
+@@ -541,8 +544,7 @@
+ 
+ 		if (pos == len)
+ 			return c != 0;
+-		if (!c || (fat_ascii_alnum(c) &&
+-			   nls_tolower(nls, c) != nls_tolower(nls, name[pos])))
++		if (!c || fat_ascii_differs(c, name[pos], case_bit))
+ 			return true;
+ 	}
+ 	return false;
+@@ -551,34 +553,42 @@
+ /*
+  * Step over the entries that are not NAME for sure. Stop at the first slot of one
+  * that may be, or that looks odd. Return -1 at END or at the end of the
+- * directory.
+- */
+-static int fat_skip_others(struct inode *dir, loff_t *pos, loff_t end,
+-			   struct buffer_head **bh, struct msdos_dir_entry **de,
+-			   const unsigned char *name, int len)
++ * directory. This is not inline, so that this loop and the one of the full
++ * comparison both have enough registers.
++ */
++static noinline int fat_skip_others(struct inode *dir, loff_t *pos, loff_t end,
++				    struct buffer_head **bh,
++				    struct msdos_dir_entry **de,
++				    const unsigned char *name, int len)
+ {
+-	struct msdos_sb_info *sbi = MSDOS_SB(dir->i_sb);
++	struct nls_table *nls = MSDOS_SB(dir->i_sb)->nls_io;
++	/* Not all tables fold the case, and some make it upper case. */
++	unsigned int case_bit =
++		nls_tolower(nls, 'A') == nls_tolower(nls, 'a') ? 0x20 : 0;
+ 
+ 	do {
+ 		const struct msdos_dir_slot *ds = (void *)*de;
+ 		loff_t start = *pos - sizeof(**de);
+-		int slot, slots = ds->id & ~0x40;
+-		bool differs = slots * 13 < len;
++		int slot, slots;
++		bool differs;
+ 
+ 		if (ds->id == DELETED_FLAG)
+ 			continue;
+ 		if (ds->attr != ATTR_EXT) {
+-			if (fat_short_differs(sbi, *de, name, len))
++			if (fat_short_differs(*de, name, len))
+ 				continue;
+ 			return 0;
+ 		}
+-		if (!(ds->id & 0x40) || slots > 20 || !slots)
++		/* A first slot has id 0x40 plus the number of long slots. */
++		slots = ds->id - 0x40;
++		if (slots < 1 || slots >= MSDOS_SLOTS)
+ 			continue;
+ 
++		differs = slots * 13 < len;
+ 		for (slot = slots - 1; slot >= 0; slot--) {
+ 			if (!differs)
+-				differs = fat_slot_differs(sbi->nls_io, ds,
+-							   slot, name, len);
++				differs = fat_slot_differs(ds, slot, name, len,
++							   case_bit);
+ 			if (fat_get_entry_eod(dir, pos, bh, de) < 0)
+ 				return -1;
+ 			ds = (void *)*de;
+@@ -586,10 +596,23 @@
+ 				break;
+ 		}
+ 		if (differs && (*de)->attr != ATTR_EXT &&
+-		    fat_short_differs(sbi, *de, name, len))
++		    fat_short_differs(*de, name, len))
+ 			continue;
+ 
+-		/* Go back, for the caller to look at all of it. */
++		/*
++		 * The parser needs the first slot again. If it is still in
++		 * this block, keep the reference and reproduce the cursor
++		 * returned by fat_get_entry_eod(). The last entry can end
++		 * exactly on a block boundary.
++		 */
++		if ((start >> dir->i_sb->s_blocksize_bits) ==
++		    ((*pos - 1) >> dir->i_sb->s_blocksize_bits)) {
++			unsigned int offset = start & (dir->i_sb->s_blocksize - 1);
++
++			*de = (struct msdos_dir_entry *)((*bh)->b_data + offset);
++			*pos = start + sizeof(**de);
++			return 0;
++		}
+ 		brelse(*bh);
+ 		*bh = NULL;
+ 		*pos = start;
