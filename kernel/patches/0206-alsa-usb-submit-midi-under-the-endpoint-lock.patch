@@ -9,7 +9,7 @@ discard of disconnected output outside the endpoint lock.
 ---
 --- a/sound/usb/midi.c
 +++ b/sound/usb/midi.c
-@@ -277,31 +277,18 @@
+@@ -277,32 +277,19 @@
  		ep->drain_urbs &= ~(1 << urb_index);
  		wake_up(&ep->drain_wait);
  	}
@@ -23,31 +23,30 @@ discard of disconnected output outside the endpoint lock.
 -		return;
 -	}
 -	snd_usbmidi_do_output(ep);
--}
--
++	if (err < 0 && err != -ENODEV)
++		mod_timer(&ep->umidi->error_timer, jiffies + ERROR_DELAY_JIFFIES);
+ }
+ 
 -/*
 - * This is called when some data should be transferred to the device
 - * (from one or more substreams).
 - */
-+	if (err < 0 && err != -ENODEV)
-+		mod_timer(&ep->umidi->error_timer, jiffies + ERROR_DELAY_JIFFIES);
-+}
-+
 +/* The caller holds buffer_lock and has checked for disconnect. */
  static void snd_usbmidi_do_output(struct snd_usb_midi_out_endpoint *ep)
  {
  	unsigned int urb_index;
  	struct urb *urb;
 -	unsigned long flags;
--
+ 
 -	spin_lock_irqsave(&ep->buffer_lock, flags);
 -	if (ep->umidi->disconnected) {
 -		spin_unlock_irqrestore(&ep->buffer_lock, flags);
 -		return;
 -	}
- 
+-
  	urb_index = ep->next_urb;
  	for (;;) {
+ 		if (!(ep->active_urbs & (1 << urb_index))) {
 @@ -325,7 +312,6 @@
  			break;
  	}
@@ -73,30 +72,28 @@ discard of disconnected output outside the endpoint lock.
  	}
  	spin_unlock(&umidi->disc_lock);
  }
-@@ -1230,27 +1222,24 @@
- 		(struct usbmidi_out_port *)substream->runtime->private_data;
- 	struct snd_usb_midi_out_endpoint *ep = port->ep;
- 	unsigned long flags;
--
--	/*
--	 * The end of a transfer clears this when it finds the buffer empty.
--	 * The lock keeps it from clearing it for bytes that came since.
--	 */
-+	bool discard = false;
-+
-+	/* Publish the active cable and submit under the same endpoint lock. */
+@@ -1236,21 +1228,22 @@
+ 	 * The lock keeps it from clearing it for bytes that came since.
+ 	 */
  	spin_lock_irqsave(&ep->buffer_lock, flags);
 -	if (up)
-+	if (up) {
- 		ep->active_ports |= 1U << (port->cable >> 4);
+-		ep->active_ports |= 1U << (port->cable >> 4);
 -	else
-+		if (ep->umidi->disconnected)
-+			discard = true;
-+		else
-+			snd_usbmidi_do_output(ep);
-+	} else {
++	if (!up) {
  		ep->active_ports &= ~(1U << (port->cable >> 4));
++		spin_unlock_irqrestore(&ep->buffer_lock, flags);
++		return;
 +	}
++	ep->active_ports |= 1U << (port->cable >> 4);
++	if (ep->umidi->disconnected) {
++		spin_unlock_irqrestore(&ep->buffer_lock, flags);
++		/* gobble up remaining bytes to prevent wait in
++		 * snd_rawmidi_drain_output */
++		snd_rawmidi_proceed(port->substream);
++		return;
++	}
++	/* A worker would wait for everything urgent on this CPU */
++	snd_usbmidi_do_output(ep);
  	spin_unlock_irqrestore(&ep->buffer_lock, flags);
 -	if (up) {
 -		if (ep->umidi->disconnected) {
@@ -108,10 +105,6 @@ discard of disconnected output outside the endpoint lock.
 -		/* A worker would wait for everything urgent on this CPU */
 -		snd_usbmidi_do_output(ep);
 -	}
-+
-+	/* Let a drain finish even when the device is gone. */
-+	if (discard)
-+		snd_rawmidi_proceed(substream);
  }
  
  static void snd_usbmidi_output_drain(struct snd_rawmidi_substream *substream)

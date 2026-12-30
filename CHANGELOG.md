@@ -82,7 +82,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - USB MIDI output looks up the packet format once per group of queued bytes, keeping the same standard and Midiman formats (patch `0201`).
 - USB MIDI output checks the status bit before handling system commands, shortening the path for data bytes (patch `0204`).
 - USB MIDI output reuses the endpoint lock to submit queued data on writes and completions (patch `0206`).
-- Single-byte and three-byte MIDI writes take a shorter copy path, including controller messages that fit before the end of the ring (patch `0209`).
 - Encode one complete three-byte channel message at a time when possible. Keep the byte parser for split messages and interleaved real-time data (patch `0212`).
 - USB MIDI is sent as soon as a program writes it, to a USB device as well as to a computer on the USB-B port. Until now it waited for a kernel worker on the same processor. A byte that is written while the transfer before ends no longer stays behind until the next write. A program that closes the port after the device was unplugged no longer waits 10 seconds for bytes that were left (patch `0172`). `tests/usb-midi-send.py` runs the code of both drivers. Not run on a unit.
 - During continuous USB-B traffic, the driver checks for a cable disconnect or bus reset after at most six endpoint events (patch `0185`). The earlier loop could keep finding new packets and delay the disconnect indefinitely in the controller model.

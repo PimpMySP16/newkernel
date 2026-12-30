@@ -163,7 +163,6 @@
 0195-alsa-rawmidi-wrap-input-pointers-at-the-ring-boundary.patch
 0203-alsa-rawmidi-wake-drains-on-completion.patch
 0200-alsa-rawmidi-bound-output-peek-before-copying.patch
-0209-alsa-rawmidi-use-short-copies-for-channel-messages.patch
 0167-alsa-serial-generic-send-the-last-bytes-before-close.patch
 0168-alsa-serial-generic-drop-bytes-that-no-program-listens-to.patch
 0169-serdev-serve-the-port-with-a-real-time-thread.patch
