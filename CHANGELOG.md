@@ -70,8 +70,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Keep the boot picture until the init draws (opt-in, `kernel/patches/0090`-`0092`, `initramfs/`):** with `imx_ipu_v3.boot_display_hold_ms=N` on the command line, the display the previous kernel left running stays on until the init's first frame (or N ms). `sp16-splash --release` and `sp16-app-init.sh` end the hold. Default 0: nothing changes. On an SP-16 (2026-12-20, min config, on the main of that day) there was no black gap and the init's splash was on at 0.68 s instead of 1.85 s; a short colour flash and a backlight jump remained.
 
 ### Changed
-- On a busy i.MX6Q CPU, the periodic RCU worker can queue a batch of deferred frees so a runnable reader can resume sooner. Direct memory reclaim keeps its normal path (patch `0199`).
-- On i.MX6Q, periodic memory accounting skips empty counter arrays while continuing to reduce idle page caches, and checks the counters in four-byte chunks (patches `0202`, `0214`).
+- When a processor adds its memory counters to the global ones, it skips those that have not changed. Until now it turned interrupts off and on again for each of them (patches `0202`, `0214`).
 - A thread draining MIDI output can stay asleep through partial transfers. Writers and pollers still receive their usual notifications. A blocked drain observes a discard even if another writer refills the buffer before it wakes (patch `0203`).
 - The scheduler reads its clock directly. Until now each reading went through two more functions, which only guard against preemption that cannot happen there (patch `0229`).
 - A timer interrupt that ends the sleep of a processor reads the slow hardware timer once before it wakes a thread. Until now it read it up to three times, and once more if the scheduler tick was stopped (patch `0226`).

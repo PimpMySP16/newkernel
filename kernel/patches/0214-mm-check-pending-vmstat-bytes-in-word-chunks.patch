@@ -8,7 +8,7 @@ unchanged, including the original scan on other targets.
 ---
 --- a/mm/vmstat.c
 +++ b/mm/vmstat.c
-@@ -2041,6 +2041,32 @@
+@@ -2029,6 +2029,32 @@
  }
  
  /*
@@ -41,7 +41,7 @@ unchanged, including the original scan on other targets.
   * Check if the diffs for a certain cpu indicate that
   * an update is needed.
   */
-@@ -2056,14 +2082,14 @@
+@@ -2044,14 +2070,14 @@
  		/*
  		 * The fast way of checking if there are any vmstat diffs.
  		 */
