@@ -3,8 +3,9 @@
 """Check how a trusted Linux 6.12.120 rawmidi.c gives MIDI input to a program.
 
 Usage: python3 tests/rawmidi-read.py [--arm] PATH/TO/rawmidi.c
-Whenever the lock is free, the host lets more input arrive or changes the buffer.
-Pages of the program can be missing. The file passes with patch 0205 and fails without it.
+Whenever the lock is free, more input arrives, or another thread reads or changes the
+buffer. Pages of the program can be missing. The file passes with patch 0205 and fails
+without it.
 """
 import argparse
 import hashlib
@@ -16,7 +17,7 @@ from pathlib import Path
 ENTRIES = (
     "static inline bool __snd_rawmidi_ready(", "static long snd_rawmidi_kernel_read1(",
     "static size_t snd_rawmidi_input_piece(", "static void snd_rawmidi_input_done(",
-    "long snd_rawmidi_kernel_read(", "#define SNDRV_RAWMIDI_READ_PIECE", "static ssize_t snd_rawmidi_read(",
+    "long snd_rawmidi_kernel_read(", "#define SNDRV_RAWMIDI_READ_LOCKED", "static ssize_t snd_rawmidi_read(",
 )
 
 

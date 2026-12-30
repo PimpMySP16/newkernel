@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Programs and the kernel read MIDI input while more arrives. Whenever the lock is
- * free, also in the middle of a copy, input arrives or another thread changes the
- * size of the buffer. Every byte that had room must come out once and in order.
+ * free, also in the middle of a copy, input arrives, or another thread reads, too,
+ * or sets a new buffer. Every byte that had room must come out once and in order.
  */
 #include <errno.h>
 #include <stdbool.h>
@@ -45,6 +45,7 @@ struct snd_rawmidi_runtime {
 	unsigned char *buffer;
 	size_t buffer_size, appl_ptr, hw_ptr, avail_min, avail;
 	int sleep, buffer_ref;
+	unsigned int taken;
 };
 struct snd_rawmidi_substream { struct snd_rawmidi_runtime *runtime; int lock; };
 struct snd_card { bool shutdown; };
@@ -61,7 +62,6 @@ static void schedule(void);
 static void *watched_memcpy(void *to, const void *from, size_t n);
 static __attribute__((unused)) unsigned long copy_to_user(void *to, const void *from, unsigned long n);
 static __attribute__((unused)) long copy_to_user_nofault(void *to, const void *from, size_t n);
-static __attribute__((unused)) size_t fault_in_writeable(char *to, size_t n);
 
 #undef memcpy
 #define memcpy watched_memcpy
@@ -75,9 +75,10 @@ static struct snd_rawmidi_runtime runtime;
 static struct snd_rawmidi_substream in = { .runtime = &runtime };
 static unsigned char came[1 << 20];	/* the input that had room */
 static size_t ncame, longest;
-static bool acting, missing;	/* a page of the program is not there */
+static bool copying, acting;
+static bool missing;	/* a page of the program is not there */
 static const unsigned char *bad;	/* the first address that cannot be written */
-static int resized, during, retried;
+static int changed, during, missed, shared;
 
 static void input(size_t n)
 {
@@ -92,7 +93,7 @@ static void input(size_t n)
 	}
 }
 
-/* The lock is free: input may arrive, and another thread may set a new buffer. */
+/* The lock is free: input may arrive, and another thread may read or set a new buffer. */
 static void others(void)
 {
 	if (acting || in.lock)
@@ -102,14 +103,35 @@ static void others(void)
 		input(1 + rnd() % (rnd() % 4 ? 48 : 2 * runtime.buffer_size));
 		during++;
 	}
+	if (rnd() % 16 == 0) {
+		static unsigned char theirs[4096];
+		size_t start = ncame - runtime.avail;
+		long r = snd_rawmidi_kernel_read(&in, theirs, 1 + rnd() % (rnd() % 2 ? 16 : sizeof(theirs)));
+
+		if (r < 0 || memcmp(theirs, came + start, r))
+			faults++;
+		memmove(came + start, came + start + r, ncame - start - r);
+		ncame -= r;
+		changed += r > 0;
+		shared += r > 0;
+	}
+	if (rnd() % 64 == 0) {	/* the input is discarded */
+		ncame -= runtime.avail;
+		runtime.appl_ptr = runtime.hw_ptr = runtime.avail = 0;
+		runtime.taken++;
+		changed++;
+	}
 	if (!runtime.buffer_ref && rnd() % 64 == 0) {
+		if (copying)	/* from the old one */
+			faults++;
 		ncame -= runtime.avail;	/* a new buffer starts empty */
 		free(runtime.buffer);
 		runtime.buffer_size = 32 << rnd() % 7;
 		runtime.buffer = malloc(runtime.buffer_size);
 		runtime.appl_ptr = runtime.hw_ptr = runtime.avail = 0;
 		runtime.avail_min = 1 + rnd() % (rnd() % 2 ? 1 : 32);
-		resized++;
+		runtime.taken++;
+		changed++;
 	}
 	acting = false;
 }
@@ -150,7 +172,9 @@ static unsigned long copy_to_user(void *to, const void *from, unsigned long n)
 
 	if (in.lock)	/* may sleep */
 		faults++;
+	copying = true;
 	watched_memcpy(to, from, ok);
+	copying = false;
 	return n - ok;
 }
 
@@ -161,22 +185,9 @@ static long copy_to_user_nofault(void *to, const void *from, size_t n)
 	if (n > longest)
 		longest = n;
 	watched_memcpy(to, from, ok);
+	missed += missing;
 	missing = false;
 	return ok == n ? 0 : -EFAULT;
-}
-
-static size_t fault_in_writeable(char *to, size_t n)
-{
-	size_t ok = writable((unsigned char *)to, n);
-
-	if (in.lock)
-		faults++;
-	retried++;
-	others();
-	if (ok)
-		*to = 0;
-	missing = rnd() % 4 == 0;	/* gone again */
-	return n - ok;
 }
 
 int main(void)
@@ -218,13 +229,13 @@ int main(void)
 				faults++;
 		if (r > (long)count || (!r && count && !kernel) || (r == -EFAULT && !wrong) ||
 		    (r < 0 && r != -EFAULT && r != -EAGAIN && r != -EIO && r != -ENODEV && r != -ERESTARTSYS) ||
-		    (r == -EAGAIN && before >= runtime.avail_min && !resized))
+		    (r == -EAGAIN && before >= runtime.avail_min && !changed))
 			faults++;
 		if (r > 0 && memcmp(got, came + start, r)) {
 			printf("MIDI read: %zu bytes wanted, %ld returned, not what came in\n", count, r);
 			return 1;
 		}
-		if (!resized && ncame - runtime.avail != start + (r > 0 ? r : 0)) {
+		if (ncame - runtime.avail != start + (r > 0 ? r : 0)) {
 			printf("MIDI read: %zu bytes wanted, %ld returned, but %zu taken\n", count, r, ncame - runtime.avail - start);
 			return 1;
 		}
@@ -232,17 +243,17 @@ int main(void)
 			printf("MIDI read: %d faults after %d reads, last one %ld of %zu\n", faults, i + 1, r, count);
 			return 1;
 		}
-		resized = 0;
+		changed = 0;
 		reads++;
 		refused += r == -EFAULT;
 		bytes += r > 0 ? r : 0;
 	}
 	free(runtime.buffer);
-	if (longest > 512) {
+	if (longest > 256) {
 		printf("MIDI read: %zu bytes copied with interrupts off\n", longest);
 		return 1;
 	}
-	printf("MIDI read: %d reads, %llu bytes, input during %d of them, %d missing pages, %d bad addresses: all in order\n",
-	       reads, bytes, during, retried, refused);
+	printf("MIDI read: %d reads, %llu bytes, input %d times in between, %d reads by others, %d missing pages, %d bad addresses: all in order\n",
+	       reads, bytes, during, shared, missed, refused);
 	return 0;
 }
