@@ -1,0 +1,27 @@
+Subject: fat: step over used entries when adding one
+
+To find room for a new file, the kernel goes through the folder from the start
+and does the same work for each used entry. Once one entry in a block is in use,
+step over the used ones that follow it in the same block.
+
+The size limit of a folder applies as before.
+
+---
+--- a/fs/fat/dir.c
++++ b/fs/fat/dir.c
+@@ -1634,6 +1634,15 @@
+ 				brelse(bhs[i]);
+ 			prev = NULL;
+ 			free_slots = nr_bhs = 0;
++
++			/* Step over the used entries in the rest of the block. */
++			while ((pos & (sb->s_blocksize - 1)) &&
++			       !IS_FREE(de[1].name)) {
++				de++;
++				pos += sizeof(*de);
++			}
++			if (pos >= FAT_MAX_DIR_SIZE)
++				goto error;
+ 		}
+ 	}
+ 	if (dir->i_ino == MSDOS_ROOT_INO) {
