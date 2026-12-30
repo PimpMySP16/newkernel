@@ -1,74 +1,88 @@
 Subject: fat: do less work when looking up a name
 
-Files in a sample folder often share a prefix. When the bytes already
-match, skip the case tables. If the on-disk table leaves a short name
-byte unchanged, there is no need to compare the same folded byte twice.
-Both character ranges use unsigned arithmetic and exclude non-ASCII
-values on their own. The first long slot has an ID from 0x41 to 0x54,
-so subtract the flag and check the range once.
+A search in a large folder compares the name with thousands of entries.
 
-After checking a possible long name, the scanner goes back to the first
-slot for the full parser. Keep the buffer if the slot is still in it.
-Use the block of the last byte consumed, since the cursor can point at
-the start of the next block. For a name spanning blocks, use the usual
-release and read path.
+For each letter the kernel read two bytes from the case table. But upper and
+lower case of an ASCII letter differ in one bit. Compare the other bits, and
+leave the tables to the full comparison. The tables fold the case of ASCII
+letters or leave it, except for the Mac tables: these turn every letter into
+the same one, and a name then matches any other of the same length.
+
+The first long slot has an id from 0x41 to 0x54. Take the flag off and check
+the range once.
+
+After a possible match the kernel goes back to the first slot, for the full
+comparison. If the slot is still in the same block, keep the buffer. The
+last byte that was read tells the block, since the cursor can already point
+at the next one. If the name spans two blocks, read it again as before.
 
 ---
 --- a/fs/fat/dir.c
 +++ b/fs/fat/dir.c
-@@ -503,15 +503,15 @@
+@@ -503,32 +503,32 @@
   */
  static inline bool fat_ascii_alnum(unsigned int c)
  {
 -	return c < 0x80 && ((c | 0x20) - 'a' < 26 || c - '0' < 10);
--}
--
++	return (c | 0x20) - 'a' < 26 || c - '0' < 10;
+ }
+ 
 -static bool fat_short_differs(struct msdos_sb_info *sbi,
 -			      const struct msdos_dir_entry *de,
 -			      const unsigned char *name, int len)
-+	return (c | 0x20) - 'a' < 26 || c - '0' < 10;
++/*
++ * C is a letter or digit, and not N in upper or lower case, which is one bit.
++ * So there is no need to look at the tables: they fold the case or leave it.
++ */
++static inline bool fat_ascii_differs(unsigned int c, unsigned int n)
+ {
+-	struct nls_table *nls = sbi->nls_io;
+-	unsigned char c, want;
++	return ((c ^ n) & ~0x20) && fat_ascii_alnum(c);
 +}
 +
-+static inline bool fat_short_differs(struct msdos_sb_info *sbi,
-+				     const struct msdos_dir_entry *de,
++static inline bool fat_short_differs(const struct msdos_dir_entry *de,
 +				     const unsigned char *name, int len)
- {
- 	struct nls_table *nls = sbi->nls_io;
--	unsigned char c, want;
-+	unsigned char c, lower, want;
++{
  	int i;
  
++	/* The name may be shown in lower case. */
  	for (i = 0; i < 8 && fat_ascii_alnum(de->name[i]); i++) {
-@@ -519,9 +519,13 @@
+-		if (i >= len)
++		if (i >= len || fat_ascii_differs(de->name[i], name[i]))
  			return true;
- 		/* The name may be shown in lower case. */
- 		c = de->name[i];
-+		if (c == name[i])
-+			continue;
- 		want = nls_tolower(nls, name[i]);
+-		/* The name may be shown in lower case. */
+-		c = de->name[i];
+-		want = nls_tolower(nls, name[i]);
 -		if (nls_tolower(nls, c) != want &&
 -		    nls_tolower(nls, nls_tolower(sbi->nls_disk, c)) != want)
-+		if (nls_tolower(nls, c) == want)
-+			continue;
-+		lower = nls_tolower(sbi->nls_disk, c);
-+		if (lower == c || nls_tolower(nls, lower) != want)
- 			return true;
+-			return true;
  	}
  	return false;
-@@ -541,8 +545,10 @@
+ }
+ 
+-static bool fat_slot_differs(struct nls_table *nls,
+-			     const struct msdos_dir_slot *ds, int slot,
++static bool fat_slot_differs(const struct msdos_dir_slot *ds, int slot,
+ 			     const unsigned char *name, int len)
+ {
+ 	int i, pos = slot * 13;
+@@ -541,8 +541,7 @@
  
  		if (pos == len)
  			return c != 0;
 -		if (!c || (fat_ascii_alnum(c) &&
 -			   nls_tolower(nls, c) != nls_tolower(nls, name[pos])))
-+		if (!c)
-+			return true;
-+		if (c != name[pos] && fat_ascii_alnum(c) &&
-+		    nls_tolower(nls, c) != nls_tolower(nls, name[pos]))
++		if (!c || fat_ascii_differs(c, name[pos]))
  			return true;
  	}
  	return false;
-@@ -562,8 +568,8 @@
+@@ -557,28 +556,28 @@
+ 			   struct buffer_head **bh, struct msdos_dir_entry **de,
+ 			   const unsigned char *name, int len)
+ {
+-	struct msdos_sb_info *sbi = MSDOS_SB(dir->i_sb);
+-
  	do {
  		const struct msdos_dir_slot *ds = (void *)*de;
  		loff_t start = *pos - sizeof(**de);
@@ -79,7 +93,9 @@ release and read path.
  
  		if (ds->id == DELETED_FLAG)
  			continue;
-@@ -572,9 +578,12 @@
+ 		if (ds->attr != ATTR_EXT) {
+-			if (fat_short_differs(sbi, *de, name, len))
++			if (fat_short_differs(*de, name, len))
  				continue;
  			return 0;
  		}
@@ -92,9 +108,18 @@ release and read path.
 +		differs = slots * 13 < len;
  		for (slot = slots - 1; slot >= 0; slot--) {
  			if (!differs)
- 				differs = fat_slot_differs(sbi->nls_io, ds,
-@@ -589,7 +598,20 @@
- 		    fat_short_differs(sbi, *de, name, len))
+-				differs = fat_slot_differs(sbi->nls_io, ds,
+-							   slot, name, len);
++				differs = fat_slot_differs(ds, slot, name, len);
+ 			if (fat_get_entry_eod(dir, pos, bh, de) < 0)
+ 				return -1;
+ 			ds = (void *)*de;
+@@ -586,10 +585,23 @@
+ 				break;
+ 		}
+ 		if (differs && (*de)->attr != ATTR_EXT &&
+-		    fat_short_differs(sbi, *de, name, len))
++		    fat_short_differs(*de, name, len))
  			continue;
  
 -		/* Go back, for the caller to look at all of it. */
