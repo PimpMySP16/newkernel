@@ -74,6 +74,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - A thread draining MIDI output can stay asleep through partial transfers. Writers and pollers still receive their usual notifications. A blocked drain observes a discard even if another writer refills the buffer before it wakes (patch `0203`).
 - The scheduler reads its clock directly. Until now each reading went through two more functions, which only guard against preemption that cannot happen there (patch `0229`).
 - A timer interrupt that ends the sleep of a processor reads the slow hardware timer once before it wakes a thread. Until now it read it up to three times, and once more if the scheduler tick was stopped (patch `0226`).
+- The scheduler's load averages need no software division any more, except for very large sums. Each start and stop of a program updates several of them (patch `0198`). `tests/pelt-divide.py` runs the kernel's code for this. Not run on a unit yet.
 - When a real-time thread starts or stops running, the scheduler no longer works out two averages that nothing reads. Each took a software division, since the Cortex-A9 cannot divide (patch `0227`).
 - Waking a program on another processor no longer reads the hardware timer first and throws the value away. The timer is behind the slow peripheral bus, and the program that wakes another waited for it each time (patch `0225`).
 - MIDI input now checks for the end of the buffer without a software division on each message (patch `0195`).
