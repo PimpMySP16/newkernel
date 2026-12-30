@@ -1,0 +1,239 @@
+Subject: time: read the clock once when a timer interrupt ends a sleep
+
+On i.MX6 the clock is a timer behind the peripheral bus, so each read costs a
+wait for the bus. A timer interrupt that ends the sleep of a CPU reads it up to
+three times before the first timer function runs:
+
+- tick_nohz_irq_enter(), to stop the idle time,
+- hrtimer_interrupt(), to find the timers that are due,
+- tick_nohz_handler(), if one of them is the tick.
+
+If the tick was stopped, tick_nohz_idle_exit() reads it again to start the tick,
+before the thread that was woken can run.
+
+Use the first reading for all of them. It is older by the time these few
+functions take. A timer that comes due in between is not lost:
+hrtimer_interrupt() sets the hardware for the next timer from a new reading and
+looks again if that one is due already. It gives up after three passes in a row,
+so do not count the one that used the older reading.
+
+An interrupt can also find a timer due after it has served another device for a
+while. The timer it came for was then not due at the first reading, and
+hrtimer_interrupt() reads the clock as before.
+
+The new field would push the two softirq fields of struct hrtimer_cpu_base over
+the end of its first 64 bytes. Put the two pointers side by side, which leaves
+the size as it was.
+
+---
+--- a/include/linux/hrtimer_defs.h
++++ b/include/linux/hrtimer_defs.h
+@@ -83,6 +83,7 @@
+  * @nr_retries:		Total number of hrtimer interrupt retries
+  * @nr_hangs:		Total number of hrtimer interrupt hangs
+  * @max_hang_time:	Maximum time spent in hrtimer_interrupt
++ * @irq_time:		Time at which hrtimer_interrupt() looks for due timers
+  * @softirq_expiry_lock: Lock which is taken while softirq based hrtimer are
+  *			 expired
+  * @online:		CPU is online from an hrtimers point of view
+@@ -115,6 +116,7 @@
+ 	unsigned short			nr_retries;
+ 	unsigned short			nr_hangs;
+ 	unsigned int			max_hang_time;
++	ktime_t				irq_time;
+ #endif
+ #ifdef CONFIG_PREEMPT_RT
+ 	spinlock_t			softirq_expiry_lock;
+@@ -122,8 +124,8 @@
+ #endif
+ 	ktime_t				expires_next;
+ 	struct hrtimer			*next_timer;
+-	ktime_t				softirq_expires_next;
+ 	struct hrtimer			*softirq_next_timer;
++	ktime_t				softirq_expires_next;
+ 	struct hrtimer_clock_base	clock_base[HRTIMER_MAX_CLOCK_BASES];
+ 	call_single_data_t		csd;
+ } ____cacheline_aligned;
+--- a/kernel/time/hrtimer.c
++++ b/kernel/time/hrtimer.c
+@@ -635,14 +635,15 @@
+ 	return expires_next;
+ }
+ 
+-static inline ktime_t hrtimer_update_base(struct hrtimer_cpu_base *base)
++/* @now is the current time if the caller knows it, 0 to read the clock. */
++static inline ktime_t __hrtimer_update_base(struct hrtimer_cpu_base *base, ktime_t now)
+ {
+ 	ktime_t *offs_real = &base->clock_base[HRTIMER_BASE_REALTIME].offset;
+ 	ktime_t *offs_boot = &base->clock_base[HRTIMER_BASE_BOOTTIME].offset;
+ 	ktime_t *offs_tai = &base->clock_base[HRTIMER_BASE_TAI].offset;
+ 
+-	ktime_t now = ktime_get_update_offsets_now(&base->clock_was_set_seq,
+-					    offs_real, offs_boot, offs_tai);
++	now = ktime_get_update_offsets_now(&base->clock_was_set_seq, now,
++					   offs_real, offs_boot, offs_tai);
+ 
+ 	base->clock_base[HRTIMER_BASE_REALTIME_SOFT].offset = *offs_real;
+ 	base->clock_base[HRTIMER_BASE_BOOTTIME_SOFT].offset = *offs_boot;
+@@ -651,6 +652,11 @@
+ 	return now;
+ }
+ 
++static inline ktime_t hrtimer_update_base(struct hrtimer_cpu_base *base)
++{
++	return __hrtimer_update_base(base, 0);
++}
++
+ /*
+  * Is the high resolution mode active ?
+  */
+@@ -1878,9 +1884,21 @@
+ 	dev->next_event = KTIME_MAX;
+ 
+ 	raw_spin_lock_irqsave(&cpu_base->lock, flags);
+-	entry_time = now = hrtimer_update_base(cpu_base);
++	/*
++	 * An interrupt that ends an idle sleep has read the clock already. That
++	 * is too early only if this event came while another one was served.
++	 * A timer that has come due since then takes another pass, which must
++	 * not count as a sign of a hang.
++	 */
++	now = tick_nohz_idle_irq_time();
++	if (ktime_before(now, cpu_base->expires_next))
++		now = 0;
++	else
++		retries = -1;
++	entry_time = now = __hrtimer_update_base(cpu_base, now);
+ retry:
+ 	cpu_base->in_hrtirq = 1;
++	cpu_base->irq_time = now;
+ 	/*
+ 	 * We set expires_next to KTIME_MAX here with cpu_base->lock
+ 	 * held to prevent that a timer is enqueued in our queue via
+--- a/kernel/time/tick-internal.h
++++ b/kernel/time/tick-internal.h
+@@ -162,6 +162,7 @@
+ extern unsigned long tick_nohz_active;
+ extern void timers_update_nohz(void);
+ extern u64 get_jiffies_update(unsigned long *basej);
++extern ktime_t tick_nohz_idle_irq_time(void);
+ # ifdef CONFIG_SMP
+ extern struct static_key_false timers_migration_enabled;
+ extern void fetch_next_timer_interrupt_remote(unsigned long basej, u64 basem,
+@@ -174,6 +175,7 @@
+ # endif
+ #else /* CONFIG_NO_HZ_COMMON */
+ static inline void timers_update_nohz(void) { }
++static inline ktime_t tick_nohz_idle_irq_time(void) { return 0; }
+ #define tick_nohz_active (0)
+ #endif
+ 
+--- a/kernel/time/tick-sched.c
++++ b/kernel/time/tick-sched.c
+@@ -285,8 +285,16 @@
+ {
+ 	struct tick_sched *ts =	container_of(timer, struct tick_sched, sched_timer);
+ 	struct pt_regs *regs = get_irq_regs();
+-	ktime_t now = ktime_get();
++	ktime_t now;
+ 
++#ifdef CONFIG_HIGH_RES_TIMERS
++	/* hrtimer_interrupt() has just read the clock to find this timer. */
++	if (tick_sched_flag_test(ts, TS_FLAG_HIGHRES))
++		now = this_cpu_read(hrtimer_bases.irq_time);
++	else
++#endif
++		now = ktime_get();
++
+ 	tick_sched_do_timer(ts, now);
+ 
+ 	/*
+@@ -762,6 +770,25 @@
+ 	sched_clock_idle_wakeup_event();
+ }
+ 
++/**
++ * tick_nohz_idle_irq_time - when the current interrupt ended an idle sleep
++ *
++ * tick_nohz_irq_enter() reads the clock when it stops the idle time. Handlers
++ * that run right after it can use that instead of reading the clock again.
++ *
++ * Return: the monotonic time, or 0 if no sleep has just ended.
++ */
++ktime_t tick_nohz_idle_irq_time(void)
++{
++	struct tick_sched *ts = this_cpu_ptr(&tick_cpu_sched);
++
++	if (!tick_sched_flag_test(ts, TS_FLAG_INIDLE) ||
++	    tick_sched_flag_test(ts, TS_FLAG_IDLE_ACTIVE))
++		return 0;
++
++	return ts->idle_entrytime;
++}
++
+ static void tick_nohz_start_idle(struct tick_sched *ts)
+ {
+ 	write_seqcount_begin(&ts->idle_sleeptime_seq);
+@@ -1478,8 +1505,11 @@
+ 	idle_active = tick_sched_flag_test(ts, TS_FLAG_IDLE_ACTIVE);
+ 	tick_stopped = tick_sched_flag_test(ts, TS_FLAG_STOPPED);
+ 
+-	if (idle_active || tick_stopped)
++	/* Otherwise an interrupt ended the sleep and has just read the clock. */
++	if (idle_active)
+ 		now = ktime_get();
++	else
++		now = ts->idle_entrytime;
+ 
+ 	if (idle_active)
+ 		tick_nohz_stop_idle(ts, now);
+--- a/kernel/time/timekeeping.c
++++ b/kernel/time/timekeeping.c
+@@ -2351,6 +2351,7 @@
+ /**
+  * ktime_get_update_offsets_now - hrtimer helper
+  * @cwsseq:	pointer to check and store the clock was set sequence number
++ * @now:	current monotonic time if the caller knows it, 0 to read the clock
+  * @offs_real:	pointer to storage for monotonic -> realtime offset
+  * @offs_boot:	pointer to storage for monotonic -> boottime offset
+  * @offs_tai:	pointer to storage for monotonic -> clock tai offset
+@@ -2361,8 +2362,9 @@
+  *
+  * Called from hrtimer_interrupt() or retrigger_next_event()
+  */
+-ktime_t ktime_get_update_offsets_now(unsigned int *cwsseq, ktime_t *offs_real,
+-				     ktime_t *offs_boot, ktime_t *offs_tai)
++ktime_t ktime_get_update_offsets_now(unsigned int *cwsseq, ktime_t now,
++				     ktime_t *offs_real, ktime_t *offs_boot,
++				     ktime_t *offs_tai)
+ {
+ 	struct timekeeper *tk = &tk_core.timekeeper;
+ 	u32 cwsseq_orig = *cwsseq;
+@@ -2373,9 +2375,13 @@
+ 	do {
+ 		seq = read_seqcount_begin(&tk_core.seq);
+ 
+-		base = tk->tkr_mono.base;
+-		nsecs = timekeeping_get_ns(&tk->tkr_mono);
+-		base = ktime_add_ns(base, nsecs);
++		if (now) {
++			base = now;
++		} else {
++			base = tk->tkr_mono.base;
++			nsecs = timekeeping_get_ns(&tk->tkr_mono);
++			base = ktime_add_ns(base, nsecs);
++		}
+ 
+ 		if (cwsseq_orig != tk->clock_was_set_seq) {
+ 			*cwsseq = tk->clock_was_set_seq;
+--- a/kernel/time/timekeeping.h
++++ b/kernel/time/timekeeping.h
+@@ -4,7 +4,7 @@
+ /*
+  * Internal interfaces for kernel/time/
+  */
+-extern ktime_t ktime_get_update_offsets_now(unsigned int *cwsseq,
++extern ktime_t ktime_get_update_offsets_now(unsigned int *cwsseq, ktime_t now,
+ 					    ktime_t *offs_real,
+ 					    ktime_t *offs_boot,
+ 					    ktime_t *offs_tai);
