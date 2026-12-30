@@ -109,7 +109,7 @@ python3 stock-kbuild/check_djs_shutdown.py "$REPORT"
 
 Build mode uses System.map to measure the span from _text to _end, including
 BSS. It checks the raw Image length, standalone zImage header, DJS identity,
-RAM declaration and disabled eMMC and NAND nodes. It cannot establish that
+RAM declaration, disabled NAND node and eMMC state. It cannot establish that
 the files belong to one build or that the initramfs is suitable for the DJS.
 Use either build mode or manual dimensions. Neither command creates a package.
 

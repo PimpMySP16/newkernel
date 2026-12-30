@@ -11,8 +11,10 @@ process group, so a regression that loops cannot hang the suite.
 PR #26 replaced #21's app path (sp16_wdt_keeper, SP16_APP_STATUS markers,
 run_from/devaccess.conf) with the hardware-proven start; these tests follow
 the new contract: SP16_K612_* markers, bootmenu.next, k612.boots, sp16_dev=.
-The non-sandbox path is never run on the host: as PID 1 it waits for the
-watchdog reset forever by design, and it calls the system's mount/reboot.
+As PID 1 the script waits for the watchdog reset forever by design and calls
+the system's mount/reboot. Only the internal storage tests leave the sandbox:
+there those commands are fakes, the fake reboot ends the script and nothing
+runs as root.
 """
 from __future__ import annotations
 
@@ -754,6 +756,186 @@ class TestWave9QuiesceText(Wave9AppSandboxMixin, unittest.TestCase):
             proc = self.run_init(c, SP16_RESTART_STEP_SEC="1")
             self.assertEqual(proc.returncode, 0, msg=_combined(proc))
             self.assertIn("SP16_K612_QUIESCE: not confirmed stopped: SDMA (0x00000008)", _combined(proc))
+
+
+# ---------------------------------------------------------------------------
+# the internal storage at /mnt/emmc, outside the sandbox with fake tools
+# ---------------------------------------------------------------------------
+
+
+# The script puts /bin first in PATH, so fakes on PATH would lose to the real
+# tools. Shell functions win over PATH. $0 stays the script (it finds its
+# library from it) and $$ is not 1, so the SP16_* hooks apply.
+UNIT_PRELUDE = r"""
+mount() { "$T/bin/mount" "$@"; }
+umount() { "$T/bin/umount" "$@"; }
+sync() { echo sync >> "$T/calls.log"; }
+reboot() { "$T/bin/reboot" "$@"; }
+echo $$ > "$T/script.pid"
+mkdir -p "$T/sys/devices/usb1/$DISK" "$T/sys/block"
+ln -s "$T/sys/devices/usb1/$DISK" "$T/sys/block/$DISK"
+[ ! -b "/dev/${DISK}1" ] || mkdir "$T/sys/devices/usb1/$DISK/${DISK}1"
+if [ -n "${HOLD:-}" ]; then
+    sleep 40 > /dev/null 2>&1 &
+    echo $! > "$T/holder.pid"
+    mkdir -p "$T/proc/$!/fd"
+    echo holder > "$T/proc/$!/comm"
+    ln -s "$HOLD/project.db" "$T/proc/$!/fd/3"
+fi
+. "$0"
+"""
+
+# mount and umount only write down what was asked. A device listed in
+# $T/absent cannot be mounted, and the folder a live holder has a file in can
+# be neither made read-only nor unmounted.
+FAKE_MOUNT = r"""#!/bin/sh
+echo "${0##*/} $*" >> "@T@/calls.log"
+last=""
+for a in "$@"; do
+    grep -qxF -e "$a" "@T@/absent" && exit 32
+    last=$a
+done
+case "${0##*/} $*" in "mount -o remount,ro "*|"umount "*) ;; *) exit 0 ;; esac
+[ -f "@T@/holder.pid" ] && [ "$last" = "@T@/emmc" ] || exit 0
+s=$(cat "/proc/$(cat "@T@/holder.pid")/stat" 2>/dev/null)
+case "${s##*) }" in ""|Z*|X*) exit 0 ;; esac
+exit 32
+"""
+
+
+@unittest.skipIf(os.name == "nt" and not POSIX.use_wsl, "needs a POSIX shell")
+class TestWave9InternalStorage(Wave9AppSandboxMixin, unittest.TestCase):
+    """mount_internal() and the read-only and flush steps on the real path.
+    mount, umount, sync, reboot and the cache flush are all fakes, /proc, /sys
+    and /run are folders of the test, and nothing runs as root."""
+
+    def setUp(self) -> None:
+        probe = run_bounded(
+            ["sh", "-c", 'id -u; [ -w /dev/kmsg ] && echo kmsg; '
+                         'for d in /dev/sd?; do [ -b "$d" ] && echo "disk ${d##*/}" && break; done; true'],
+            {"PATH": "/usr/bin:/bin"},
+        ).stdout.split("\n")
+        if probe[0] == "0" or "kmsg" in probe:
+            self.skipTest("runs only as a user who can neither mount nor write the kernel log")
+        disks = [line.split()[1] for line in probe if line.startswith("disk ")]
+        if not disks:
+            self.skipTest("no /dev/sd? block device to stand for a stick (it is never opened)")
+        self.disk = disks[0]
+
+    def run_unit(self, root: Path, source: str, *, absent: str = "", holder: bool = False,
+                 sandbox: bool = False) -> tuple[list[str], str, dict[str, str]]:
+        c = self.make_case(
+            root, cmdline=BASE_CMDLINE.replace("sp16_source=emmc", f"sp16_source={source}"),
+            ini="name=D\nexe=quit\nkernel=6.12\n", exe_name="quit",
+            exe=f'#!/bin/sh\n[ -d "{POSIX.to_posix(root / "emmc")}" ] && f=folder || f=nofolder\n'
+                f'echo "app $f" >> "{POSIX.to_posix(root / "calls.log")}"\n',
+        )
+        t = POSIX.to_posix(root)
+        # the session's device when it is on the eMMC: mount_storage wants a
+        # block device there, the fake mount never opens it
+        emmc_dev = f"/dev/{self.disk}" if source == "emmc" else f"{t}/fake-emmc"
+        (root / "absent").write_text(f"{emmc_dev}\n" if absent == "emmc" else "", encoding="utf-8")
+        for name in ("mount", "umount"):
+            _write_shim(c["bin"] / name, FAKE_MOUNT.replace("@T@", t))
+        # outside the sandbox the script never returns: it waits for the
+        # watchdog. The reboot command ends it.
+        _write_shim(c["bin"] / "reboot",
+                    f'#!/bin/sh\necho "reboot $*" >> "{t}/calls.log"\nkill -KILL "$(cat "{t}/script.pid")"\n')
+        (root / "sys" / "class" / "net" / "eth0").mkdir(parents=True)
+        (root / "sys" / "class" / "net" / "eth0" / "carrier").write_text("1\n", encoding="utf-8")
+        env = {
+            "PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
+            "T": t,
+            "DISK": self.disk,
+            "HOLD": f"{t}/emmc" if holder else "",
+            "SP16_SANDBOX_MODE": "1" if sandbox else "0",
+            "SP16_PROC_ROOT": f"{t}/proc",
+            "SP16_SYS_ROOT": f"{t}/sys",
+            "SP16_RUN_DIR": f"{t}/run",
+            "SP16_MNT": f"{t}/vol",
+            "SP16_EMMC_DEV": emmc_dev,
+            "SP16_EMMC_MNT": f"{t}/emmc",
+            "SP16_FB_DEV": f"{t}/fb0",
+            "SP16_FB_TOOL": f"{t}/bin/shim",
+            "SP16_SPLASH_TOOL": f"{t}/bin/shim",
+            "SP16_IP_CMD": f"{t}/bin/shim",
+            "SP16_WDOG_TOOL": f"{t}/bin/no-wdog",
+            "SP16_UDHCPC_SCRIPT": f"{t}/bin/no-udhcpc",
+            "SP16_DROPBEAR_BIN": f"{t}/bin/shim",
+            "SP16_REBOOT_CMD": f"{t}/bin/reboot -f",
+            "SP16_FSYNC_CMD": f"{t}/bin/fsync",
+            "SP16_RESTART_STEP_SEC": "0",
+        }
+        proc = run_bounded(["sh", "-c", UNIT_PRELUDE, POSIX.to_posix(APP_INIT)], env, timeout=45)
+        out = _combined(proc)
+        wanted = ("mount ", "umount ", "app ", "fsync ", "reboot ")
+        steps = [ln for ln in self.calls(c) if ln.startswith(wanted)]
+        self.assertEqual(steps[-1:], ["reboot -f"], msg=out)
+        names = {"vol": f"{t}/vol", "emmc": f"{t}/emmc", "dev": emmc_dev}
+        return steps, out, names
+
+    def stick_of(self, steps: list[str]) -> str:
+        return steps[0].split()[-2]
+
+    def test_a_stick_session_also_mounts_the_internal_storage(self) -> None:
+        with robust_tempdir() as root:
+            steps, out, n = self.run_unit(root, "usb")
+            vfat = "mount -t vfat -o rw,noatime,umask=022"
+            stick = self.stick_of(steps)
+            self.assertIn(stick, (f"/dev/{self.disk}", f"/dev/{self.disk}1"), msg=out)
+            self.assertEqual(steps, [
+                f"{vfat} {stick} {n['vol']}",
+                f"{vfat} {n['dev']} {n['emmc']}",
+                "app folder",
+                f"mount -o remount,ro {n['emmc']}",
+                f"mount -o remount,ro {n['vol']}",
+                f"fsync {n['dev']}",
+                f"fsync {stick}",
+                "reboot -f",
+            ], msg=out)
+            self.assertIn(f"SP16_K612_INTERNAL: {n['dev']} on {n['emmc']} read-write", out)
+
+    def test_a_missing_internal_storage_does_not_stop_the_app(self) -> None:
+        with robust_tempdir() as root:
+            steps, out, n = self.run_unit(root, "usb", absent="emmc")
+            stick = self.stick_of(steps)
+            self.assertEqual(steps[2:], [
+                "app nofolder",
+                f"mount -o remount,ro {n['vol']}",
+                f"fsync {stick}",
+                "reboot -f",
+            ], msg=out)
+            self.assertFalse((root / "emmc").exists(), "empty folder left: saves would go to RAM")
+            self.assertIn(f"SP16_K612_INTERNAL: no internal storage on {n['emmc']}", out)
+
+    def test_an_internal_session_shows_at_both_places_and_is_flushed_once(self) -> None:
+        with robust_tempdir() as root:
+            steps, out, n = self.run_unit(root, "emmc")
+            self.assertEqual(steps[1:], [
+                f"mount -o bind {n['vol']} {n['emmc']}",
+                "app folder",
+                f"mount -o remount,ro {n['emmc']}",
+                f"mount -o remount,ro {n['vol']}",
+                f"fsync {n['dev']}",
+                "reboot -f",
+            ], msg=out)
+
+    def test_a_program_holding_the_internal_storage_is_killed(self) -> None:
+        with robust_tempdir() as root:
+            steps, out, n = self.run_unit(root, "usb", holder=True)
+            pid = (root / "holder.pid").read_text(encoding="utf-8").strip()
+            self.assertIn(f"storage busy: pid {pid} (holder): SIGKILL", out)
+            remount = f"mount -o remount,ro {n['emmc']}"
+            self.assertEqual(steps[3:6], [remount, remount, f"mount -o remount,ro {n['vol']}"], msg=out)
+            self.assertIn(f"{n['emmc']} read-only", out)
+            self.assertNotIn("sysrq u", out)
+
+    def test_the_sandbox_only_says_what_it_would_mount(self) -> None:
+        with robust_tempdir() as root:
+            steps, out, n = self.run_unit(root, "usb", sandbox=True)
+            self.assertEqual([s for s in steps if s.startswith(("mount", "umount"))], [], msg=out)
+            self.assertIn(f"sandbox: would mount the internal storage on {n['emmc']}", out)
+            self.assertFalse((root / "emmc").exists())
 
 
 class TestWave9SelfTest(unittest.TestCase):
