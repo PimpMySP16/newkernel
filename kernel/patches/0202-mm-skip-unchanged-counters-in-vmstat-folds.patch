@@ -1,0 +1,80 @@
+Subject: mm: skip unchanged counters when folding vmstat deltas
+
+Each CPU adds its pending counter deltas to the global counters about once a
+second, and before it goes idle. It exchanges all of them with zero, although
+most are zero already. ARM has no per-CPU exchange, so each of them turns
+interrupts off and on again.
+
+Read a delta first and skip it if it is zero. If there was none, don't scan the
+two arrays of sums either.
+
+Only the CPU itself changes its deltas. A change by an interrupt after the read
+stays for the next refresh, as it does now after the exchange. Pagesets decay
+as before and the work rearms under the same conditions.
+
+---
+--- a/mm/vmstat.c
++++ b/mm/vmstat.c
+@@ -803,6 +803,11 @@
+  * with the global counters. These could cause remote node cache line
+  * bouncing and will have to be only done when necessary.
+  *
++ * Most counters have not changed. Read them before the exchange, which turns
++ * interrupts off on some architectures. Only this CPU changes them. If an
++ * interrupt does so after the read, the next refresh finds the change, as if
++ * the interrupt had come after the exchange.
++ *
+  * The function returns whether global counters were updated.
+  */
+ static bool refresh_cpu_vm_stats(bool do_pagesets)
+@@ -812,18 +817,22 @@
+ 	int i;
+ 	int global_zone_diff[NR_VM_ZONE_STAT_ITEMS] = { 0, };
+ 	int global_node_diff[NR_VM_NODE_STAT_ITEMS] = { 0, };
+-	bool changed = false;
++	bool changed = false, found = false;
+ 
+ 	for_each_populated_zone(zone) {
+ 		struct per_cpu_zonestat __percpu *pzstats = zone->per_cpu_zonestats;
+ 		struct per_cpu_pages __percpu *pcp = zone->per_cpu_pageset;
++		const s8 *diff = this_cpu_ptr(pzstats)->vm_stat_diff;
+ 
+ 		for (i = 0; i < NR_VM_ZONE_STAT_ITEMS; i++) {
+ 			int v;
+ 
++			if (!READ_ONCE(diff[i]))
++				continue;
++
+ 			v = this_cpu_xchg(pzstats->vm_stat_diff[i], 0);
+ 			if (v) {
+-
++				found = true;
+ 				atomic_long_add(v, &zone->vm_stat[i]);
+ 				global_zone_diff[i] += v;
+ #ifdef CONFIG_NUMA
+@@ -873,19 +882,24 @@
+ 
+ 	for_each_online_pgdat(pgdat) {
+ 		struct per_cpu_nodestat __percpu *p = pgdat->per_cpu_nodestats;
++		const s8 *diff = this_cpu_ptr(p)->vm_node_stat_diff;
+ 
+ 		for (i = 0; i < NR_VM_NODE_STAT_ITEMS; i++) {
+ 			int v;
+ 
++			if (!READ_ONCE(diff[i]))
++				continue;
++
+ 			v = this_cpu_xchg(p->vm_node_stat_diff[i], 0);
+ 			if (v) {
++				found = true;
+ 				atomic_long_add(v, &pgdat->vm_stat[i]);
+ 				global_node_diff[i] += v;
+ 			}
+ 		}
+ 	}
+ 
+-	if (fold_diff(global_zone_diff, global_node_diff))
++	if (found && fold_diff(global_zone_diff, global_node_diff))
+ 		changed = true;
+ 	return changed;
+ }

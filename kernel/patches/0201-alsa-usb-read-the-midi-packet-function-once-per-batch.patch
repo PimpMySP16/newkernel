@@ -1,0 +1,50 @@
+Subject: ALSA: usb: load the MIDI packet function once per batch
+
+The standard output loop takes up to 16 bytes from one cable while
+holding the endpoint lock. The device protocol is fixed at probe
+time, but each byte follows the pointers back through the port,
+endpoint and device to get the packet function.
+
+Fetch the callback once after a successful read. Keep the existing
+packet functions, byte order, cable selection and parser state.
+An empty pass does not look up the callback.
+
+---
+--- a/sound/usb/midi.c
++++ b/sound/usb/midi.c
+@@ -599,11 +599,11 @@
+  * Converts MIDI commands to USB MIDI packets.
+  */
+ static void snd_usbmidi_transmit_byte(struct usbmidi_out_port *port,
+-				      uint8_t b, struct urb *urb)
++				      uint8_t b, struct urb *urb,
++				      void (*output_packet)(struct urb *, uint8_t,
++							    uint8_t, uint8_t, uint8_t))
+ {
+ 	uint8_t p0 = port->cable;
+-	void (*output_packet)(struct urb*, uint8_t, uint8_t, uint8_t, uint8_t) =
+-		port->ep->umidi->usb_protocol_ops->output_packet;
+ 
+ 	if (b >= 0xf8) {
+ 		output_packet(urb, p0 | 0x0f, b, 0, 0);
+@@ -703,6 +703,8 @@
+ 	       urb->transfer_buffer_length + 3 < ep->max_transfer) {
+ 		unsigned int p = __builtin_ctz(ep->active_ports);
+ 		struct usbmidi_out_port *port = &ep->ports[p];
++		void (*output_packet)(struct urb *, uint8_t, uint8_t,
++					       uint8_t, uint8_t);
+ 		uint8_t buf[16];
+ 		int room, count, i;
+ 
+@@ -715,8 +717,10 @@
+ 			ep->active_ports &= ~(1U << p);
+ 			continue;
+ 		}
++		/* The packet format is fixed for this endpoint. */
++		output_packet = ep->umidi->usb_protocol_ops->output_packet;
+ 		for (i = 0; i < count; ++i)
+-			snd_usbmidi_transmit_byte(port, buf[i], urb);
++			snd_usbmidi_transmit_byte(port, buf[i], urb, output_packet);
+ 	}
+ }
+ 
