@@ -9,7 +9,7 @@ The size limit of a folder applies as before.
 ---
 --- a/fs/fat/dir.c
 +++ b/fs/fat/dir.c
-@@ -1602,6 +1602,15 @@
+@@ -1634,6 +1634,15 @@
  				brelse(bhs[i]);
  			prev = NULL;
  			free_slots = nr_bhs = 0;
