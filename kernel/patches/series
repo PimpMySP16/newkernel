@@ -132,6 +132,7 @@
 0226-time-read-the-clock-once-when-a-timer-ends-a-sleep.patch
 0227-sched-pelt-skip-averages-that-real-time-load-does-not-use.patch
 0229-sched-read-the-clock-of-a-run-queue-without-its-wrappers.patch
+0228-sched-share-the-clock-reading-that-ends-an-idle-sleep.patch
 
 # Memory
 0108-mm-keep-locked-pages-in-place-in-preemptible-kernels.patch

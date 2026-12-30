@@ -1,0 +1,349 @@
+Subject: sched: share the clock reading that ends an idle sleep
+
+When an interrupt ends the sleep of a CPU, the tick code reads the clock to stop
+the idle time. A few hundred instructions later the scheduler reads its own
+clock to wake a thread or to run its tick. On i.MX6 both come from the same
+timer behind the peripheral bus, and each read costs a wait for the bus.
+
+Keep the first reading, and let the scheduler convert it to its clock:
+
+- for a wake that another CPU has sent,
+- for a wake by a timer,
+- for the scheduler tick.
+
+It is valid only within the interrupt that ended the sleep. Wakes by other
+interrupts read the clock as before, because their handlers can take long before
+they wake a thread.
+
+The clock of the run queue is then behind by the time between the two reads. The
+thread that is woken is charged for that time, as it already is for the time from
+its wake until it runs.
+
+A clocksource states with a new flag that sched_clock() reads the same counter.
+Without the flag nothing changes. If another CPU moves the base of sched_clock()
+right after the reading, the result is that base and not a time far ahead.
+
+---
+--- a/drivers/clocksource/timer-imx-gpt.c
++++ b/drivers/clocksource/timer-imx-gpt.c
+@@ -140,6 +140,19 @@
+ 	return sched_clock_reg ? readl_relaxed(sched_clock_reg) : 0;
+ }
+ 
++static u64 mxc_clocksource_read(struct clocksource *cs)
++{
++	return readl_relaxed(sched_clock_reg);
++}
++
++static struct clocksource mxc_clocksource = {
++	.name	= "mxc_timer1",
++	.rating	= 200,
++	.read	= mxc_clocksource_read,
++	.mask	= CLOCKSOURCE_MASK(32),
++	.flags	= CLOCK_SOURCE_IS_CONTINUOUS | CLOCK_SOURCE_SCHED_CLOCK,
++};
++
+ #if defined(CONFIG_ARM)
+ static struct delay_timer imx_delay_timer;
+ 
+@@ -163,8 +176,7 @@
+ 	sched_clock_reg = reg;
+ 
+ 	sched_clock_register(mxc_read_sched_clock, 32, c);
+-	return clocksource_mmio_init(reg, "mxc_timer1", c, 200, 32,
+-			clocksource_mmio_readl_up);
++	return clocksource_register_hz(&mxc_clocksource, c);
+ }
+ 
+ /* clock event */
+--- a/include/linux/clocksource.h
++++ b/include/linux/clocksource.h
+@@ -149,6 +149,8 @@
+ #define CLOCK_SOURCE_SUSPEND_NONSTOP		0x80
+ #define CLOCK_SOURCE_RESELECT			0x100
+ #define CLOCK_SOURCE_VERIFY_PERCPU		0x200
++/* sched_clock() reads the same counter */
++#define CLOCK_SOURCE_SCHED_CLOCK		0x400
+ /* simplify initialization of mask field */
+ #define CLOCKSOURCE_MASK(bits) GENMASK_ULL((bits) - 1, 0)
+ 
+--- a/include/linux/sched_clock.h
++++ b/include/linux/sched_clock.h
+@@ -40,6 +40,7 @@
+ 
+ extern void sched_clock_register(u64 (*read)(void), int bits,
+ 				 unsigned long rate);
++extern u64 sched_clock_from_cycles(u64 cyc);
+ #else
+ static inline void generic_sched_clock_init(void) { }
+ 
+@@ -47,6 +48,8 @@
+ 					unsigned long rate)
+ {
+ }
++
++static inline u64 sched_clock_from_cycles(u64 cyc) { return 0; }
+ #endif
+ 
+ #endif
+--- a/include/linux/tick.h
++++ b/include/linux/tick.h
+@@ -136,6 +136,7 @@
+ extern void tick_nohz_idle_enter(void);
+ extern void tick_nohz_idle_exit(void);
+ extern void tick_nohz_irq_exit(void);
++extern u64 tick_idle_irq_clock(bool timer);
+ extern bool tick_nohz_idle_got_tick(void);
+ extern ktime_t tick_nohz_get_next_hrtimer(void);
+ extern ktime_t tick_nohz_get_sleep_length(ktime_t *delta_next);
+@@ -150,6 +151,7 @@
+ static inline void tick_nohz_idle_retain_tick(void) { }
+ static inline void tick_nohz_idle_restart_tick(void) { }
+ static inline void tick_nohz_idle_enter(void) { }
++static inline u64 tick_idle_irq_clock(bool timer) { return 0; }
+ static inline void tick_nohz_idle_exit(void) { }
+ static inline bool tick_nohz_idle_got_tick(void) { return false; }
+ static inline ktime_t tick_nohz_get_next_hrtimer(void)
+--- a/include/linux/timekeeping.h
++++ b/include/linux/timekeeping.h
+@@ -66,6 +66,7 @@
+ };
+ 
+ extern ktime_t ktime_get(void);
++extern ktime_t ktime_get_sched_cycles(u64 *cyc);
+ extern ktime_t ktime_get_with_offset(enum tk_offsets offs);
+ extern ktime_t ktime_get_coarse_with_offset(enum tk_offsets offs);
+ extern ktime_t ktime_mono_to_any(ktime_t tmono, enum tk_offsets offs);
+--- a/kernel/sched/core.c
++++ b/kernel/sched/core.c
+@@ -800,7 +800,8 @@
+ 	update_rq_clock_pelt(rq, delta);
+ }
+ 
+-void update_rq_clock(struct rq *rq)
++/* @clock is the new time, or 0 to read it. */
++static __always_inline void __update_rq_clock(struct rq *rq, u64 clock)
+ {
+ 	s64 delta;
+ 
+@@ -816,7 +817,9 @@
+ #endif
+ 
+ 	/* The lock keeps interrupts off, which is all that the wrappers add. */
+-	if (IS_ENABLED(CONFIG_HAVE_UNSTABLE_SCHED_CLOCK))
++	if (clock)
++		delta = clock - rq->clock;
++	else if (IS_ENABLED(CONFIG_HAVE_UNSTABLE_SCHED_CLOCK))
+ 		delta = sched_clock_cpu(cpu_of(rq)) - rq->clock;
+ 	else
+ 		delta = local_clock_noinstr() - rq->clock;
+@@ -826,6 +829,26 @@
+ 	update_rq_clock_task(rq, delta);
+ }
+ 
++void update_rq_clock(struct rq *rq)
++{
++	__update_rq_clock(rq, 0);
++}
++
++/*
++ * The same for the idle task. If an interrupt has just ended its sleep, take the
++ * time that was read for that. @timer: see tick_idle_irq_clock().
++ */
++static noinline void update_rq_clock_idle(struct rq *rq, bool timer)
++{
++	u64 clock = 0;
++
++	if (!IS_ENABLED(CONFIG_HAVE_UNSTABLE_SCHED_CLOCK) &&
++	    cpu_of(rq) == smp_processor_id())
++		clock = tick_idle_irq_clock(timer);
++
++	__update_rq_clock(rq, clock);
++}
++
+ #ifdef CONFIG_SCHED_HRTICK
+ /*
+  * Use HR-timers to deliver accurate preemption points.
+@@ -3795,7 +3818,10 @@
+ 		return;
+ 
+ 	rq_lock_irqsave(rq, &rf);
+-	update_rq_clock(rq);
++	if (is_idle_task(current))
++		update_rq_clock_idle(rq, false);
++	else
++		update_rq_clock(rq);
+ 
+ 	llist_for_each_entry_safe(p, t, llist, wake_entry.llist) {
+ 		if (WARN_ON_ONCE(p->on_cpu))
+@@ -3981,7 +4007,10 @@
+ 		return;
+ 
+ 	rq_lock(rq, &rf);
+-	update_rq_clock(rq);
++	if (is_idle_task(current))
++		update_rq_clock_idle(rq, true);
++	else
++		update_rq_clock(rq);
+ 	ttwu_do_activate(rq, p, wake_flags, &rf);
+ 	rq_unlock(rq, &rf);
+ }
+@@ -5641,7 +5670,10 @@
+ 	curr = rq->curr;
+ 	psi_account_irqtime(rq, curr, NULL);
+ 
+-	update_rq_clock(rq);
++	if (is_idle_task(curr))
++		update_rq_clock_idle(rq, false);
++	else
++		update_rq_clock(rq);
+ 	hw_pressure = arch_scale_hw_pressure(cpu_of(rq));
+ 	update_hw_load_avg(rq_clock_task(rq), rq, hw_pressure);
+ 	curr->sched_class->task_tick(rq, curr, 0);
+--- a/kernel/time/sched_clock.c
++++ b/kernel/time/sched_clock.c
+@@ -107,6 +107,33 @@
+ 	return ns;
+ }
+ 
++/**
++ * sched_clock_from_cycles - sched_clock() at an earlier reading of its counter
++ * @cyc: what the counter showed a moment ago
++ */
++u64 notrace sched_clock_from_cycles(u64 cyc)
++{
++	struct clock_read_data *rd;
++	unsigned int seq;
++	u64 delta, res;
++
++	do {
++		seq = raw_read_seqcount_latch(&cd.seq);
++		rd = cd.read_data + (seq & 1);
++
++		delta = (cyc - rd->epoch_cyc) & rd->sched_clock_mask;
++		/*
++		 * The epoch moves long before the counter wraps. A difference
++		 * this large means that it has just moved past @cyc.
++		 */
++		if (unlikely(delta > rd->sched_clock_mask - (rd->sched_clock_mask >> 4)))
++			delta = 0;
++		res = rd->epoch_ns + cyc_to_ns(delta, rd->mult, rd->shift);
++	} while (raw_read_seqcount_latch_retry(&cd.seq, seq));
++
++	return res;
++}
++
+ /*
+  * Updating the data required to read the clock.
+  *
+--- a/kernel/time/tick-sched.c
++++ b/kernel/time/tick-sched.c
+@@ -19,6 +19,7 @@
+ #include <linux/profile.h>
+ #include <linux/sched/signal.h>
+ #include <linux/sched/clock.h>
++#include <linux/sched_clock.h>
+ #include <linux/sched/stat.h>
+ #include <linux/sched/nohz.h>
+ #include <linux/sched/loadavg.h>
+@@ -789,6 +790,28 @@
+ 	return ts->idle_entrytime;
+ }
+ 
++/**
++ * tick_idle_irq_clock - sched_clock() at the start of this interrupt
++ * @timer: only if a timer is being handled. Other interrupts can take long
++ *	   before they wake a thread.
++ *
++ * For the idle task, with interrupts off.
++ *
++ * Return: the time if this interrupt ended an idle sleep, or 0.
++ */
++u64 tick_idle_irq_clock(bool timer)
++{
++	u64 cyc = this_cpu_ptr(&tick_cpu_sched)->idle_irq_cycles;
++
++	/* The condition on which irq_enter_rcu() calls tick_irq_enter() */
++	if (!cyc || irq_count() != HARDIRQ_OFFSET)
++		return 0;
++	if (timer && !this_cpu_ptr(&hrtimer_bases)->in_hrtirq)
++		return 0;
++
++	return sched_clock_from_cycles(cyc);
++}
++
+ static void tick_nohz_start_idle(struct tick_sched *ts)
+ {
+ 	write_seqcount_begin(&ts->idle_sleeptime_seq);
+@@ -1569,9 +1592,11 @@
+ 	struct tick_sched *ts = this_cpu_ptr(&tick_cpu_sched);
+ 	ktime_t now;
+ 
+-	if (!tick_sched_flag_test(ts, TS_FLAG_STOPPED | TS_FLAG_IDLE_ACTIVE))
++	if (!tick_sched_flag_test(ts, TS_FLAG_STOPPED | TS_FLAG_IDLE_ACTIVE)) {
++		ts->idle_irq_cycles = 0;
+ 		return;
+-	now = ktime_get();
++	}
++	now = ktime_get_sched_cycles(&ts->idle_irq_cycles);
+ 	if (tick_sched_flag_test(ts, TS_FLAG_IDLE_ACTIVE))
+ 		tick_nohz_stop_idle(ts, now);
+ 	/*
+--- a/kernel/time/tick-sched.h
++++ b/kernel/time/tick-sched.h
+@@ -48,6 +48,8 @@
+  * @idle_waketime:	Time when the idle was interrupted
+  * @idle_sleeptime_seq:	sequence counter for data consistency
+  * @idle_entrytime:	Time when the idle call was entered
++ * @idle_irq_cycles:	Reading of the clock when the last interrupt ended an idle
++ *			sleep, or 0 if sched_clock() cannot use it
+  * @last_jiffies:	Base jiffies snapshot when next event was last computed
+  * @timer_expires_base:	Base time clock monotonic for @timer_expires
+  * @timer_expires:	Anticipated timer expiration time (in case sched tick is stopped)
+@@ -80,6 +82,7 @@
+ 	/* Idle entry */
+ 	seqcount_t			idle_sleeptime_seq;
+ 	ktime_t				idle_entrytime;
++	u64				idle_irq_cycles;
+ 
+ 	/* Tick stop */
+ 	unsigned long			last_jiffies;
+--- a/kernel/time/timekeeping.c
++++ b/kernel/time/timekeeping.c
+@@ -757,6 +757,36 @@
+ }
+ EXPORT_SYMBOL_GPL(ktime_get);
+ 
++/**
++ * ktime_get_sched_cycles - ktime_get() that keeps the reading for sched_clock()
++ * @cyc: set to the reading, for sched_clock_from_cycles(), or to 0 if
++ *	 sched_clock() uses another counter than the current clocksource
++ *
++ * Return: the monotonic time, as ktime_get() does.
++ */
++ktime_t ktime_get_sched_cycles(u64 *cyc)
++{
++	struct timekeeper *tk = &tk_core.timekeeper;
++	unsigned int seq;
++	u64 cycles, nsecs;
++	ktime_t base;
++	bool same;
++
++	WARN_ON(timekeeping_suspended);
++
++	do {
++		seq = read_seqcount_begin(&tk_core.seq);
++		base = tk->tkr_mono.base;
++		same = tk->tkr_mono.clock->flags & CLOCK_SOURCE_SCHED_CLOCK;
++		cycles = tk_clock_read(&tk->tkr_mono);
++		nsecs = timekeeping_cycles_to_ns(&tk->tkr_mono, cycles);
++	} while (read_seqcount_retry(&tk_core.seq, seq));
++
++	*cyc = same ? cycles : 0;
++
++	return ktime_add_ns(base, nsecs);
++}
++
+ u32 ktime_get_resolution_ns(void)
+ {
+ 	struct timekeeper *tk = &tk_core.timekeeper;
