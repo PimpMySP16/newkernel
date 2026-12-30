@@ -1,0 +1,70 @@
+Subject: ALSA: usb: deliver the MIDI packets of a transfer together
+
+A USB MIDI transfer holds up to 16 packets of four bytes at full speed.
+Each packet went to the raw MIDI layer alone: it took the stream lock,
+copied up to three bytes and woke the reader again, although the reader
+cannot run before the transfer is done if it shares the processor.
+
+Collect the data of consecutive packets for the same port and hand them
+over once. The order of the bytes stays the same, also between ports. The
+buffer holds one full-speed transfer; longer transfers are handed over in
+parts. A reader that asked for time stamps still gets one per packet.
+
+The transfer buffer is uncached memory. Read each packet with one access
+instead of one for every byte.
+
+---
+--- a/sound/usb/midi.c
++++ b/sound/usb/midi.c
+@@ -44,6 +44,7 @@
+ #include <linux/init.h>
+ #include <linux/slab.h>
+ #include <linux/timer.h>
++#include <linux/unaligned.h>
+ #include <linux/usb.h>
+ #include <linux/wait.h>
+ #include <linux/usb/audio.h>
+@@ -373,15 +374,36 @@
+ static void snd_usbmidi_standard_input(struct snd_usb_midi_in_endpoint *ep,
+ 				       uint8_t *buffer, int buffer_length)
+ {
+-	int i;
++	/* the MIDI data of a full-speed transfer, and a byte to spare */
++	uint8_t data[0x10 * 3 + 1];
++	int count = 0, limit = 0, port = 0;
+ 
+-	for (i = 0; i + 3 < buffer_length; i += 4)
+-		if (buffer[i] != 0) {
+-			int cable = buffer[i] >> 4;
+-			int length = snd_usbmidi_cin_length[buffer[i] & 0x0f];
+-			snd_usbmidi_input_data(ep, cable, &buffer[i + 1],
+-					       length);
++	for (; buffer_length >= 4; buffer += 4, buffer_length -= 4) {
++		/* The transfer buffer is uncached: read each packet once. */
++		u32 packet = get_unaligned_le32(buffer);
++		int length = snd_usbmidi_cin_length[packet & 0x0f];
++		int cable = (packet >> 4) & 0x0f;
++
++		if (!length)
++			continue;
++		if (count && (cable != port || count > limit)) {
++			snd_usbmidi_input_data(ep, port, data, count);
++			count = 0;
+ 		}
++		if (!count) {
++			struct snd_rawmidi_substream *substream =
++				ep->ports[cable].substream;
++
++			port = cable;
++			/* A reader with time stamps gets one per packet. */
++			limit = substream && !substream->framing ?
++				sizeof(data) - 4 : 0;
++		}
++		put_unaligned_le32(packet >> 8, data + count);
++		count += length;
++	}
++	if (count)
++		snd_usbmidi_input_data(ep, port, data, count);
+ }
+ 
+ static void snd_usbmidi_midiman_input(struct snd_usb_midi_in_endpoint *ep,
