@@ -78,7 +78,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - MIDI output checks how many bytes are queued before copying them. A single clock byte uses the short path even when the USB driver asks for a whole packet (patch `0200`).
 - Sending USB MIDI visits only active cables and reads up to 16 queued bytes at once. A lone clock byte still goes out immediately. MIDI output also avoids a division on each byte (patches `0193`, `0194`).
 - USB MIDI output looks up the packet format once per group of queued bytes, keeping the same standard and Midiman formats (patch `0201`).
-- A thread draining MIDI output can stay asleep through partial transfers. Writers and pollers still receive their usual notifications. A blocked drain observes a discard even if another writer refills the buffer before it wakes (patch `0203`).
 - USB MIDI output checks the status bit before handling system commands, shortening the path for data bytes (patch `0204`).
 - USB MIDI output reuses the endpoint lock to submit queued data on writes and completions (patch `0206`).
 - Single-byte and three-byte MIDI writes take a shorter copy path, including controller messages that fit before the end of the ring (patch `0209`).
