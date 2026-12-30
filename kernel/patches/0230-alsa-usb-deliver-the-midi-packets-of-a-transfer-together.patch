@@ -24,7 +24,25 @@ instead of one for every byte.
  #include <linux/usb.h>
  #include <linux/wait.h>
  #include <linux/usb/audio.h>
-@@ -373,15 +374,36 @@
+@@ -364,6 +365,17 @@
+ 	return err;
+ }
+ 
++/* The transfer buffer is uncached, so the caller reads each packet at once. */
++static void snd_usbmidi_packet_input(struct snd_usb_midi_in_endpoint *ep,
++				     u32 packet)
++{
++	uint8_t data[4];
++
++	put_unaligned_le32(packet >> 8, data);
++	snd_usbmidi_input_data(ep, (packet >> 4) & 0x0f, data,
++			       snd_usbmidi_cin_length[packet & 0x0f]);
++}
++
+ /*
+  * Standard USB MIDI protocol: see the spec.
+  * Midiman protocol: like the standard protocol, but the control byte is the
+@@ -373,15 +385,49 @@
  static void snd_usbmidi_standard_input(struct snd_usb_midi_in_endpoint *ep,
  				       uint8_t *buffer, int buffer_length)
  {
@@ -39,14 +57,27 @@ instead of one for every byte.
 -			int length = snd_usbmidi_cin_length[buffer[i] & 0x0f];
 -			snd_usbmidi_input_data(ep, cable, &buffer[i + 1],
 -					       length);
-+	for (; buffer_length >= 4; buffer += 4, buffer_length -= 4) {
-+		/* The transfer buffer is uncached: read each packet once. */
-+		u32 packet = get_unaligned_le32(buffer);
-+		int length = snd_usbmidi_cin_length[packet & 0x0f];
-+		int cable = (packet >> 4) & 0x0f;
++	/* Some devices fill the transfer up with zeros. */
++	buffer_length &= ~3;
++	while (buffer_length >= 8 &&
++	       !get_unaligned_le32(buffer + buffer_length - 4))
++		buffer_length -= 4;
 +
-+		if (!length)
++	/* Most transfers hold one message. */
++	if (buffer_length < 8) {
++		if (buffer_length)
++			snd_usbmidi_packet_input(ep, get_unaligned_le32(buffer));
++		return;
++	}
++
++	for (; buffer_length; buffer += 4, buffer_length -= 4) {
++		u32 packet = get_unaligned_le32(buffer);
++		int length, cable;
++
++		if (!packet)
 +			continue;
++		length = snd_usbmidi_cin_length[packet & 0x0f];
++		cable = (packet >> 4) & 0x0f;
 +		if (count && (cable != port || count > limit)) {
 +			snd_usbmidi_input_data(ep, port, data, count);
 +			count = 0;
