@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * PFUZE100 rails, the PU power domain, the GPU cores and the internal storage,
+ * as on both boards.
+ * Stock runs both from the same PMIC driver and in LDO bypass, with SW1AB and
+ * SW1C at 1.25 V at 996 MHz. The live rails were read on one unit of each.
+ * Each board enables &i2c2.
+ */
+
+#include <dt-bindings/interrupt-controller/irq.h>
+
+/ {
+	reg_emmc_3v3: regulator-emmc-3v3 {
+		compatible = "regulator-fixed";
+		regulator-name = "emmc-3v3";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		regulator-always-on;
+	};
+};
+
+/*
+ * Internal 8 GB eMMC: kept enabled as /dev/mmcblk0 for internal user
+ * sample/project storage while &gpmi stays disabled to protect SLC NAND
+ * firmware (ZERO-FLASH). Bring-up initramfs never auto-mounts /dev/mmcblk0.
+ */
+&usdhc3 {
+	vmmc-supply = <&reg_emmc_3v3>;
+	status = "okay";
+};
+
+&i2c2 {
+	pmic: pfuze100@8 {
+		compatible = "fsl,pfuze100";
+		reg = <0x08>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&pinctrl_pmic>;
+		interrupt-parent = <&gpio7>;
+		interrupts = <13 IRQ_TYPE_LEVEL_LOW>;
+
+		regulators {
+			/* Fixed 1.25 V LDO-bypass rails (PFUZE100 SW1AB/SW1C, sp16-atlas rails) */
+			sw1a_reg: sw1ab {
+				regulator-min-microvolt = <1250000>;
+				regulator-max-microvolt = <1250000>;
+				regulator-boot-on;
+				regulator-always-on;
+			};
+
+			sw1c_reg: sw1c {
+				regulator-min-microvolt = <1250000>;
+				regulator-max-microvolt = <1250000>;
+				regulator-boot-on;
+				regulator-always-on;
+			};
+
+			sw2_reg: sw2 {
+				regulator-min-microvolt = <800000>;
+				regulator-max-microvolt = <3300000>;
+				regulator-boot-on;
+				regulator-always-on;
+				regulator-ramp-delay = <6250>;
+			};
+
+			sw3a_reg: sw3a {
+				regulator-min-microvolt = <400000>;
+				regulator-max-microvolt = <1975000>;
+				regulator-boot-on;
+				regulator-always-on;
+			};
+
+			sw3b_reg: sw3b {
+				regulator-min-microvolt = <400000>;
+				regulator-max-microvolt = <1975000>;
+				regulator-boot-on;
+				regulator-always-on;
+			};
+
+			sw4_reg: sw4 {
+				regulator-min-microvolt = <800000>;
+				regulator-max-microvolt = <3300000>;
+				regulator-always-on;
+			};
+
+			swbst_reg: swbst {
+				regulator-min-microvolt = <5000000>;
+				regulator-max-microvolt = <5150000>;
+				regulator-always-on;
+			};
+
+			snvs_reg: vsnvs {
+				regulator-min-microvolt = <1000000>;
+				regulator-max-microvolt = <3000000>;
+				regulator-boot-on;
+				regulator-always-on;
+			};
+
+			vref_reg: vrefddr {
+				regulator-boot-on;
+				regulator-always-on;
+			};
+
+			vgen1_reg: vgen1 {
+				regulator-min-microvolt = <800000>;
+				regulator-max-microvolt = <1550000>;
+				regulator-always-on;
+			};
+
+			vgen2_reg: vgen2 {
+				regulator-min-microvolt = <800000>;
+				regulator-max-microvolt = <1550000>;
+				regulator-always-on;
+			};
+
+			vgen3_reg: vgen3 {
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <3300000>;
+				regulator-always-on;
+			};
+
+			vgen4_reg: vgen4 {
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <3300000>;
+				regulator-always-on;
+			};
+
+			vgen5_reg: vgen5 {
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <3300000>;
+				regulator-always-on;
+			};
+
+			vgen6_reg: vgen6 {
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <3300000>;
+				regulator-always-on;
+			};
+		};
+	};
+};
+
+&reg_arm {
+	vin-supply = <&sw1a_reg>;
+};
+
+/*
+ * VDDPU = SW1C through the PU LDO held in bypass (FET full on, 0x1f), the
+ * only "on" value the stock 3.0.101 kernel ever writes on either board
+ * (mx6_anatop_regulator.c pu_enable(): PU target = SOC target = 0x1f).
+ * pioneer,force-ldo-bypass (kernel/patches/0013) keeps that true even when
+ * stock left the LDO power-gated at kexec (galcore idle). Its only
+ * consumer is &pd_pu, which holds it enabled while the PU domain is up and
+ * releases it only after the GPC has isolated and switched the domain off
+ * (kernel/patches/0019), as stock does. The regulator core's 30 s cleanup
+ * only cuts enabled regulators nobody holds, so it never cuts VDDPU under a
+ * powered domain. Brownout detector (MISC2 REG1_ENABLE_BO) off at probe.
+ */
+&reg_pu {
+	vin-supply = <&sw1c_reg>;
+	regulator-min-microvolt = <1250000>;
+	regulator-max-microvolt = <1250000>;
+	regulator-allow-bypass;
+	pioneer,force-ldo-bypass;
+	pioneer,brownout-enable-bit = <13>;
+};
+
+&reg_soc {
+	vin-supply = <&sw1c_reg>;
+};
+
+&reg_vdd1p1 {
+	vin-supply = <&vgen5_reg>;
+};
+
+&reg_vdd2p5 {
+	vin-supply = <&vgen5_reg>;
+};
+
+&reg_vdd3p0 {
+	vin-supply = <&vgen6_reg>;
+};
+
+/*
+ * PU power domain (GPU 3D/2D/VG + VPU), restored. It was deleted after an
+ * SP-16 boot froze with pd_pu, imx6q-cpufreq, variable SW1AB/SW1C and
+ * cpuidle all enabled at once (docs: HIL-WAVE7-REPORT #8). Now: SW1AB/SW1C
+ * are fixed at 1.25 V, cpufreq and cpuidle are off, &reg_pu only ever
+ * writes 0x1f/0x00 like stock. The domain is gated as stock gates it: once
+ * etnaviv has runtime-suspended all three GPU cores, genpd powers it down
+ * (PGC isolation, wait for the PGC, then VDDPU 0x00) and powers it up again
+ * on the next GPU job (VDDPU 0x1f, ramp, clocks, PGC power-up).
+ * pioneer,stock-gating (kernel/patches/0019): stock's wait for the PGC
+ * before the cut, plus counters in debugfs pioneer_PU_stats.
+ * pioneer,always-on (kernel/patches/0014) instead holds the domain up.
+ */
+&pd_pu {
+	pioneer,stock-gating;
+};
+
+/*
+ * GC2000 (3D), GC320 (2D), GC355 (VG) for etnaviv, in pd_pu (power-domains
+ * from imx6qdl.dtsi). etnaviv's runtime autosuspend gates their clocks and,
+ * once all three are suspended, the PU domain and its rail.
+ */
+&gpu_3d {
+	status = "okay";
+};
+
+&gpu_2d {
+	status = "okay";
+};
+
+&gpu_vg {
+	status = "okay";
+};
+
+&iomuxc {
+	pinctrl_pmic: pmicgrp {
+		fsl,pins = <
+			MX6QDL_PAD_GPIO_18__GPIO7_IO13		0x1b0b0
+		>;
+	};
+};

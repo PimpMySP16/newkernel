@@ -1,0 +1,60 @@
+Subject: drm/atomic: allocate CRTC and plane state arrays together
+
+A flip allocates two fixed arrays and releases them together. Keep
+their storage together to save one allocation and one free per
+atomic state, including ordinary nonblocking flips. Use checked array
+sizes and addition. Connector and private state can grow separately.
+
+---
+diff --git a/drivers/gpu/drm/drm_atomic.c b/drivers/gpu/drm/drm_atomic.c
+--- a/drivers/gpu/drm/drm_atomic.c
++++ b/drivers/gpu/drm/drm_atomic.c
+@@ -27,6 +27,7 @@
+  */
+ 
+ 
++#include <linux/overflow.h>
+ #include <linux/sync_file.h>
+ 
+ #include <drm/drm_atomic.h>
+@@ -106,7 +107,6 @@
+ {
+ 	kfree(state->connectors);
+ 	kfree(state->crtcs);
+-	kfree(state->planes);
+ 	kfree(state->private_objs);
+ }
+ EXPORT_SYMBOL(drm_atomic_state_default_release);
+@@ -123,6 +123,8 @@
+ int
+ drm_atomic_state_init(struct drm_device *dev, struct drm_atomic_state *state)
+ {
++	size_t crtc_bytes, plane_bytes;
++
+ 	kref_init(&state->ref);
+ 
+ 	/* TODO legacy paths should maybe do a better job about
+@@ -130,14 +132,17 @@
+ 	 */
+ 	state->allow_modeset = true;
+ 
+-	state->crtcs = kcalloc(dev->mode_config.num_crtc,
+-			       sizeof(*state->crtcs), GFP_KERNEL);
++	/*
++	 * These arrays have the same lifetime and never grow after init.
++	 * Keep the CRTC array first so default_release frees both together.
++	 */
++	static_assert(__alignof__(*state->crtcs) >= __alignof__(*state->planes));
++	crtc_bytes = array_size(dev->mode_config.num_crtc, sizeof(*state->crtcs));
++	plane_bytes = array_size(dev->mode_config.num_total_plane, sizeof(*state->planes));
++	state->crtcs = kzalloc(size_add(crtc_bytes, plane_bytes), GFP_KERNEL);
+ 	if (!state->crtcs)
+ 		goto fail;
+-	state->planes = kcalloc(dev->mode_config.num_total_plane,
+-				sizeof(*state->planes), GFP_KERNEL);
+-	if (!state->planes)
+-		goto fail;
++	state->planes = (void *)state->crtcs + crtc_bytes;
+ 
+ 	/*
+ 	 * Because drm_atomic_state can be committed asynchronously we need our
