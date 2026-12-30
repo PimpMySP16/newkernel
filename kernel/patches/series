@@ -116,6 +116,8 @@
 0136-fat-skip-other-names-without-converting-them.patch
 0137-fat-start-a-search-at-the-last-entry.patch
 0191-fat-reduce-work-when-looking-up-a-name.patch
+0234-fat-find-a-free-short-name-in-one-pass.patch
+0235-fat-step-over-used-entries-when-adding-one.patch
 0133-fs-shrink-caches-with-shorter-locks.patch
 
 # Address translation

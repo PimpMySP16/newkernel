@@ -1,0 +1,202 @@
+Subject: fat: find a free short name in one pass
+
+A new file with a long name also gets a short one. The kernel tried DRUMLO~1
+to DRUMLO~9, and then names such as DR1A2B~1 with a number from the clock. For
+each try it read the folder from the start, so creating a file in a folder with
+thousands of files could take ten passes.
+
+Read the folder once, and note which of the nine digits and of the next 32
+numbers are taken. Then take the first free one. This is the same name as
+before. If all are taken, continue with the next 32 numbers.
+
+There was always at least one full pass, for the name that is free. So this
+never reads more of the folder than before.
+
+Both kinds of names start with the same character. Go from one short name with
+this character to the next, and look at the entries of a block directly. Use
+this for the search for a single short name too.
+
+---
+--- a/fs/fat/dir.c
++++ b/fs/fat/dir.c
+@@ -1070,6 +1070,36 @@
+ 	while (fat_get_entry_eod(dir, pos, bh, de) >= 0) {
+ 		/* free entry or long name entry or volume label */
+ 		if (!IS_FREE((*de)->name) && !((*de)->attr & ATTR_VOLUME))
++			return 0;
++	}
++	return -ENOENT;
++}
++
++/*
++ * Go to the next short name that starts with FIRST. Within a block, look at the
++ * entries directly.
++ */
++static int fat_next_short(struct inode *dir, loff_t *pos,
++			  struct buffer_head **bh, struct msdos_dir_entry **de,
++			  unsigned char first)
++{
++	while (fat_get_entry_eod(dir, pos, bh, de) >= 0) {
++		struct msdos_dir_entry *d = *de;
++		/* *POS is that of the entry after D. */
++		int left = (-(unsigned int)*pos & (dir->i_sb->s_blocksize - 1)) /
++			   sizeof(*d);
++		bool found;
++
++		/* A zeroed entry ends the directory. */
++		while (!(found = d->name[0] == first &&
++				 !(d->attr & ATTR_VOLUME)) &&
++		       left && d[1].name[0]) {
++			d++;
++			left--;
++		}
++		*pos += (d - *de) * sizeof(*d);
++		*de = d;
++		if (found)
+ 			return 0;
+ 	}
+ 	return -ENOENT;
+@@ -1152,8 +1182,8 @@
+ 
+ 	sinfo->slot_off = 0;
+ 	sinfo->bh = NULL;
+-	while (fat_get_short_entry(dir, &sinfo->slot_off, &sinfo->bh,
+-				   &sinfo->de) >= 0) {
++	while (fat_next_short(dir, &sinfo->slot_off, &sinfo->bh, &sinfo->de,
++			      name[0]) >= 0) {
+ 		if (!strncmp(sinfo->de->name, name, MSDOS_NAME)) {
+ 			sinfo->slot_off -= sizeof(*sinfo->de);
+ 			sinfo->nr_slots = 1;
+@@ -1165,6 +1195,53 @@
+ }
+ EXPORT_SYMBOL_GPL(fat_scan);
+ 
++/* Is A the same name as B, except for the N characters at POS? */
++static inline bool fat_same_alias(const unsigned char *a,
++				  const unsigned char *b, int pos, int n)
++{
++	int i;
++
++	for (i = 0; i < MSDOS_NAME; i++) {
++		if (a[i] != b[i] && (i < pos || i >= pos + n))
++			return false;
++	}
++	return true;
++}
++
++/* Find out in one pass which of the short names in A exist. */
++void fat_scan_aliases(struct inode *dir, struct fat_aliases *a)
++{
++	struct buffer_head *bh = NULL;
++	struct msdos_dir_entry *de;
++	unsigned int c, i, num;
++	loff_t pos = 0;
++
++	a->tails = 0;
++	a->hashes = 0;
++	while (fat_next_short(dir, &pos, &bh, &de, a->tail[0]) >= 0) {
++		c = de->name[a->tail_pos] - '0';
++		if (c - 1 < 9 && fat_same_alias(de->name, a->tail, a->tail_pos, 1))
++			a->tails |= 1 << c;
++
++		if (!fat_same_alias(de->name, a->hash, a->hash_pos, 4))
++			continue;
++		for (i = num = 0; i < 4; i++) {
++			c = de->name[a->hash_pos + i];
++			if (c - '0' < 10)
++				c -= '0';
++			else if (c - 'A' < 6)
++				c -= 'A' - 10;
++			else
++				break;
++			num = num << 4 | c;
++		}
++		num = (a->first - num) & 0xffff;
++		if (i == 4 && num < 32 * FAT_HASH_STEP && num % FAT_HASH_STEP == 0)
++			a->hashes |= 1U << num / FAT_HASH_STEP;
++	}
++}
++EXPORT_SYMBOL_GPL(fat_scan_aliases);
++
+ /*
+  * Scans a directory for a given logstart.
+  * Returns an error code or zero.
+--- a/fs/fat/fat.h
++++ b/fs/fat/fat.h
+@@ -334,6 +334,19 @@
+ extern int fat_subdirs(struct inode *dir);
+ extern int fat_scan(struct inode *dir, const unsigned char *name,
+ 		    struct fat_slot_info *sinfo);
++/*
++ * The short names to try for a new file. Both start with the same character.
++ * TAIL gets a digit from 1 to 9 at TAIL_POS. HASH gets four hex digits at
++ * HASH_POS: FIRST, or up to 31 times FAT_HASH_STEP less. A bit is set in TAILS
++ * for each digit that is taken, and in HASHES for each step.
++ */
++#define FAT_HASH_STEP	11
++struct fat_aliases {
++	unsigned char tail[MSDOS_NAME], hash[MSDOS_NAME];
++	int tail_pos, hash_pos;
++	unsigned int first, tails, hashes;
++};
++extern void fat_scan_aliases(struct inode *dir, struct fat_aliases *a);
+ extern int fat_scan_logstart(struct inode *dir, int i_logstart,
+ 			     struct fat_slot_info *sinfo);
+ extern int fat_get_dotdot_entry(struct inode *dir, struct buffer_head **bh,
+--- a/fs/fat/namei_vfat.c
++++ b/fs/fat/namei_vfat.c
+@@ -336,6 +336,7 @@
+ 	int sz = 0, extlen, baselen, i, numtail_baselen, numtail2_baselen;
+ 	int is_shortname;
+ 	struct shortname_info base_info, ext_info;
++	struct fat_aliases aliases;
+ 
+ 	is_shortname = 1;
+ 	INIT_SHORTNAME_INFO(&base_info);
+@@ -482,13 +483,10 @@
+ 		name_res[7] = ' ';
+ 	}
+ 	name_res[baselen] = '~';
+-	for (i = 1; i < 10; i++) {
+-		name_res[baselen + 1] = i + '0';
+-		if (vfat_find_form(dir, name_res) < 0)
+-			return 0;
+-	}
++	aliases.tail_pos = baselen + 1;
++	memcpy(aliases.tail, name_res, MSDOS_NAME);
+ 
+-	i = jiffies;
++	aliases.first = jiffies;
+ 	sz = (jiffies >> 16) & 0x7;
+ 	if (baselen > 2) {
+ 		baselen = numtail2_baselen;
+@@ -496,12 +494,24 @@
+ 	}
+ 	name_res[baselen + 4] = '~';
+ 	name_res[baselen + 5] = '1' + sz;
+-	while (1) {
+-		snprintf(buf, sizeof(buf), "%04X", i & 0xffff);
+-		memcpy(&name_res[baselen], buf, 4);
+-		if (vfat_find_form(dir, name_res) < 0)
++	aliases.hash_pos = baselen;
++	memcpy(aliases.hash, name_res, MSDOS_NAME);
++
++	while (1) {
++		/* This looks for all of them at once. */
++		fat_scan_aliases(dir, &aliases);
++		if (aliases.tails != 0x3fe) {
++			memcpy(name_res, aliases.tail, MSDOS_NAME);
++			name_res[aliases.tail_pos] = '0' + ffz(aliases.tails | 1);
+ 			break;
+-		i -= 11;
++		}
++		if (aliases.hashes != ~0U) {
++			i = aliases.first - ffz(aliases.hashes) * FAT_HASH_STEP;
++			snprintf(buf, sizeof(buf), "%04X", i & 0xffff);
++			memcpy(&name_res[baselen], buf, 4);
++			break;
++		}
++		aliases.first -= 32 * FAT_HASH_STEP;
+ 	}
+ 	return 0;
+ }
