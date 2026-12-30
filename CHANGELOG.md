@@ -77,7 +77,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - When a real-time thread starts or stops running, the scheduler no longer works out two averages that nothing reads. Each took a software division, since the Cortex-A9 cannot divide (patch `0227`).
 - Waking a program on another processor no longer reads the hardware timer first and throws the value away. The timer is behind the slow peripheral bus, and the program that wakes another waited for it each time (patch `0225`).
 - MIDI input now checks for the end of the buffer without a software division on each message (patch `0195`).
+- MIDI output checks how many bytes are queued before copying them. A single clock byte uses the short path even when the USB driver asks for a whole packet (patch `0200`).
 - Sending USB MIDI visits only active cables and reads up to 16 queued bytes at once. A lone clock byte still goes out immediately. MIDI output also avoids a division on each byte (patches `0193`, `0194`).
+- USB MIDI output looks up the packet format once per group of queued bytes, keeping the same standard and Midiman formats (patch `0201`).
+- USB MIDI output checks the status bit before handling system commands, shortening the path for data bytes (patch `0204`).
+- USB MIDI output reuses the endpoint lock to submit queued data on writes and completions (patch `0206`).
+- Encode one complete three-byte channel message at a time when possible. Keep the byte parser for split messages and interleaved real-time data (patch `0212`).
 - USB MIDI is sent as soon as a program writes it, to a USB device as well as to a computer on the USB-B port. Until now it waited for a kernel worker on the same processor. A byte that is written while the transfer before ends no longer stays behind until the next write. A program that closes the port after the device was unplugged no longer waits 10 seconds for bytes that were left (patch `0172`). `tests/usb-midi-send.py` runs the code of both drivers. Not run on a unit.
 - During continuous USB-B traffic, the driver checks for a cable disconnect or bus reset after at most six endpoint events (patch `0185`). The earlier loop could keep finding new packets and delay the disconnect indefinitely in the controller model.
 - The USB-B IN writer uses the end of the whole words to finish short writes without recomputing the address of the odd byte.

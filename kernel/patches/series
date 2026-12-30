@@ -162,11 +162,16 @@
 0193-alsa-rawmidi-avoid-division-on-every-output-byte.patch
 0195-alsa-rawmidi-wrap-input-pointers-at-the-ring-boundary.patch
 0203-alsa-rawmidi-wake-drains-on-completion.patch
+0200-alsa-rawmidi-bound-output-peek-before-copying.patch
 0167-alsa-serial-generic-send-the-last-bytes-before-close.patch
 0168-alsa-serial-generic-drop-bytes-that-no-program-listens-to.patch
 0169-serdev-serve-the-port-with-a-real-time-thread.patch
 0172-alsa-usb-send-midi-without-a-worker.patch
 0194-alsa-usb-batch-midi-output-on-active-cables.patch
+0201-alsa-usb-read-the-midi-packet-function-once-per-batch.patch
+0204-alsa-usb-classify-midi-data-before-system-status.patch
+0206-alsa-usb-submit-midi-under-the-endpoint-lock.patch
+0212-alsa-usb-encode-one-complete-channel-message.patch
 0173-usb-gadget-s1r72v27-fix-races-when-other-cpus-send-or.patch
 0174-usb-gadget-s1r72v27-refill-the-fifo-before-giving-a.patch
 0180-usb-gadget-s1r72v27-leave-an-endpoint-alone-that-was-switched-off.patch
