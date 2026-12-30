@@ -1,0 +1,58 @@
+Subject: sched/pelt: skip the averages that real-time load does not use
+
+When a real-time thread starts or stops running, the scheduler updates the load
+of its class. If a new period of 1 ms has begun since the last update, that ends
+in three divisions, for load_avg, runnable_avg and util_avg. The first two "are not supported and
+meaningless" for the real-time and deadline classes and for interrupts, as the
+comments in this file say, and nothing reads them. Cortex-A9 has no instruction
+to divide, so each is a call of a software division.
+
+Work out util_avg only. The sums stay as they were.
+
+---
+--- a/kernel/sched/pelt.c
++++ b/kernel/sched/pelt.c
+@@ -267,6 +267,16 @@
+ }
+ 
+ /*
++ * For signals that support only util_avg. Leave out the averages that nobody
++ * can use, since each takes a division and not every CPU can divide.
++ */
++static __always_inline void
++___update_util_avg(struct sched_avg *sa)
++{
++	WRITE_ONCE(sa->util_avg, sa->util_sum / get_pelt_divider(sa));
++}
++
++/*
+  * sched_entity:
+  *
+  *   task:
+@@ -350,7 +360,7 @@
+ 				running,
+ 				running)) {
+ 
+-		___update_load_avg(&rq->avg_rt, 1);
++		___update_util_avg(&rq->avg_rt);
+ 		trace_pelt_rt_tp(rq);
+ 		return 1;
+ 	}
+@@ -376,7 +386,7 @@
+ 				running,
+ 				running)) {
+ 
+-		___update_load_avg(&rq->avg_dl, 1);
++		___update_util_avg(&rq->avg_dl);
+ 		trace_pelt_dl_tp(rq);
+ 		return 1;
+ 	}
+@@ -460,7 +470,7 @@
+ 				1);
+ 
+ 	if (ret) {
+-		___update_load_avg(&rq->avg_irq, 1);
++		___update_util_avg(&rq->avg_irq);
+ 		trace_pelt_irq_tp(rq);
+ 	}
+ 

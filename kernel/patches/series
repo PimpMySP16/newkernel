@@ -128,6 +128,10 @@
 
 # Scheduler
 0104-sched-rest-the-fair-server-without-an-rt-limit.patch
+0225-sched-don-t-read-the-clock-before-a-remote-wakeup.patch
+0226-time-read-the-clock-once-when-a-timer-ends-a-sleep.patch
+0227-sched-pelt-skip-averages-that-real-time-load-does-not-use.patch
+0229-sched-read-the-clock-of-a-run-queue-without-its-wrappers.patch
 
 # Memory
 0108-mm-keep-locked-pages-in-place-in-preemptible-kernels.patch
@@ -170,4 +174,7 @@
 0173-usb-gadget-s1r72v27-fix-races-when-other-cpus-send-or.patch
 0174-usb-gadget-s1r72v27-refill-the-fifo-before-giving-a.patch
 0180-usb-gadget-s1r72v27-leave-an-endpoint-alone-that-was-switched-off.patch
+0219-usb-gadget-s1r72v27-reduce-cpu-work-on-in-writes.patch
+0221-usb-gadget-s1r72v27-reuse-out-fifo-address.patch
+0222-usb-gadget-s1r72v27-reduce-in-tail-work.patch
 0185-usb-gadget-s1r72v27-check-bus-events-during-continuous-traffic.patch

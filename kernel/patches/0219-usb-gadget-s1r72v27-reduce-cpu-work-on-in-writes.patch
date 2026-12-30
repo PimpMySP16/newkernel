@@ -1,0 +1,79 @@
+Subject: usb: gadget: s1r72v27: reduce CPU work on IN writes
+
+The Cortex-A9 spends a branch and a counter update on each word
+written to the USB-B IN FIFO. Write four words per iteration and
+keep the same individual 16-bit operations and odd-byte tail.
+
+A zero-length write needs the short-packet flag. One full packet
+does not. For larger writes use a mask for power-of-two packet
+sizes. For other sizes, remove groups of eight, four and two whole
+packets when fewer than sixteen fit. Fall back to the remainder
+operation for longer bursts.
+
+Keep FIFO selection, both pairs of space reads, the cache check,
+NAK handling and the order of completions unchanged.
+
+---
+--- a/drivers/usb/gadget/udc/s1r72v27_udc.c
++++ b/drivers/usb/gadget/udc/s1r72v27_udc.c
+@@ -3578,4 +3578,34 @@
+ }
+ 
++/* Keep each FIFO write a separate 16-bit bus access. */
++static inline void s1r72_write_word(S1R72XXX_USBC_DEV *dev, u16 data)
++{
++	rsD_RegWrite16(dev, rsFIFO_Wr, data);
++	DEBUG_MSG("%s, data=0x%04x\n", __FUNCTION__, data);
++}
++
++static inline bool s1r72_short_packet(unsigned int len, unsigned int max_packet)
++{
++	/* Zero needs EnShortPkt too. The USB core rejects max_packet == 0. */
++	if (len <= max_packet)
++		return len != max_packet;
++	if (!(max_packet & (max_packet - 1)))
++		return len & (max_packet - 1);
++
++	/*
++	 * Avoid a software divide for short bursts on endpoints such as
++	 * audio. Below 16 packets these three steps leave less than two.
++	 * The endpoint descriptor limits max_packet to 11 bits.
++	 */
++	if (len >= 16 * max_packet)
++		return len % max_packet;
++	if (len >= 8 * max_packet)
++		len -= 8 * max_packet;
++	if (len >= 4 * max_packet)
++		len -= 4 * max_packet;
++	if (len >= 2 * max_packet)
++		len -= 2 * max_packet;
++	return len && len != max_packet;
++}
+ 
+ /* ========================================================================= */
+@@ -3737,8 +3767,14 @@
+ 		fifo_16 = (unsigned short*) (queued_req->req.buf
+ 			+ queued_req->req.actual);
++		/* Amortize the loop branch. Keep the word and byte tails. */
++		while (length_ct >= 8) {
++			s1r72_write_word(usbc_dev, *fifo_16++);
++			s1r72_write_word(usbc_dev, *fifo_16++);
++			s1r72_write_word(usbc_dev, *fifo_16++);
++			s1r72_write_word(usbc_dev, *fifo_16++);
++			length_ct -= 8;
++		}
+ 		while (length_ct > 1) {
+-			rsD_RegWrite16(usbc_dev, rsFIFO_Wr, *fifo_16);
+-			DEBUG_MSG("%s, data=0x%04x\n", __FUNCTION__, *fifo_16);
+-			fifo_16++;
++			s1r72_write_word(usbc_dev, *fifo_16++);
+ 			length_ct -= 2;
+ 		}
+@@ -3780,6 +3816,5 @@
+ 		 *  - if write data length is packet length, clear ForceNAK
+ 		 */
+-		if (((write_length % max_packet) != 0) 
+-			|| (write_length == 0)) {
++		if (s1r72_short_packet(write_length, max_packet)) {
+ 			DEBUG_MSG("%s, access_length < max_packet\n", __FUNCTION__);
+ 			/* send short packet */
