@@ -1,0 +1,213 @@
+Subject: ALSA: rawmidi: serve short sequencer input first
+
+MIDI input for the sequencer passes through a kernel worker with the
+priority of a normal program. While other programs use the processor, a
+note can wait for several milliseconds.
+
+Take input of up to 16 bytes, such as notes and clocks, through a thread
+with the lowest real-time priority. Longer input would keep normal
+programs waiting and stays with the worker. The thread takes only what it
+found, so that a long transfer cannot hold it. Only one of the two has the
+input of a stream at a time, which keeps the order.
+
+---
+--- a/include/sound/rawmidi.h
++++ b/include/sound/rawmidi.h
+@@ -12,6 +12,7 @@
+ #include <linux/spinlock.h>
+ #include <linux/wait.h>
+ #include <linux/mutex.h>
++#include <linux/kthread.h>
+ #include <linux/workqueue.h>
+ #include <linux/device.h>
+ 
+@@ -70,10 +71,14 @@
+ 	int buffer_ref;		/* buffer reference count */
+ 	/* misc */
+ 	wait_queue_head_t sleep;
+-	/* event handler (new bytes, input only) */
+-	void (*event)(struct snd_rawmidi_substream *substream);
+-	/* defers calls to event [input] or ops->trigger [output] */
+-	struct work_struct event_work;
++	/* event handler (new bytes, input only), takes up to count bytes */
++	void (*event)(struct snd_rawmidi_substream *substream, size_t count);
++	/* defer calls to event, for short and for long input */
++	struct kthread_work event_work;
++	struct work_struct event_long_work;
++	bool event_busy;	/* one of the two has the input */
++	bool event_again;	/* input came while they were busy */
++	bool event_stop;	/* they are being cancelled */
+ 	/* private data */
+ 	void *private_data;
+ 	void (*private_free)(struct snd_rawmidi_substream *substream);
+--- a/sound/core/rawmidi.c
++++ b/sound/core/rawmidi.c
+@@ -118,15 +118,79 @@
+ 	       (!substream->append || runtime->avail >= count);
+ }
+ 
+-static void snd_rawmidi_input_event_work(struct work_struct *work)
++/*
++ * Short input for an event handler (the sequencer), such as notes and clocks,
++ * goes ahead of all normal programs. Longer input would keep them waiting and
++ * goes through a normal worker.
++ */
++#define SNDRV_RAWMIDI_EVENT_SHORT	16	/* bytes */
++
++static struct kthread_worker *snd_rawmidi_worker;
++
++/* Called with substream->lock held */
++static void snd_rawmidi_queue_event(struct snd_rawmidi_runtime *runtime)
+ {
++	/* The handler must see the input in order: one call at a time */
++	runtime->event_again = runtime->event_busy;
++	if (runtime->event_busy || runtime->event_stop)
++		return;
++	runtime->event_busy = true;
++	if (runtime->avail <= SNDRV_RAWMIDI_EVENT_SHORT)
++		kthread_queue_work(snd_rawmidi_worker, &runtime->event_work);
++	else
++		schedule_work(&runtime->event_long_work);
++}
++
++static void snd_rawmidi_call_event(struct snd_rawmidi_runtime *runtime,
++				   size_t count)
++{
++	struct snd_rawmidi_substream *substream = runtime->substream;
++
++	if (runtime->event)
++		runtime->event(substream, count);
++
++	guard(spinlock_irqsave)(&substream->lock);
++	runtime->event_busy = false;
++	if (runtime->event_again && runtime->avail)
++		snd_rawmidi_queue_event(runtime);
++}
++
++static void snd_rawmidi_input_event_work(struct kthread_work *work)
++{
+ 	struct snd_rawmidi_runtime *runtime =
+ 		container_of(work, struct snd_rawmidi_runtime, event_work);
++	size_t count = READ_ONCE(runtime->avail);
+ 
+-	if (runtime->event)
+-		runtime->event(runtime->substream);
++	/* More came in before this thread could run */
++	if (count > SNDRV_RAWMIDI_EVENT_SHORT)
++		schedule_work(&runtime->event_long_work);
++	else
++		snd_rawmidi_call_event(runtime, count);
+ }
+ 
++static void snd_rawmidi_input_event_long_work(struct work_struct *work)
++{
++	snd_rawmidi_call_event(container_of(work, struct snd_rawmidi_runtime,
++					    event_long_work), SIZE_MAX);
++}
++
++static void snd_rawmidi_cancel_event(struct snd_rawmidi_runtime *runtime)
++{
++	spinlock_t *lock = &runtime->substream->lock;
++
++	if (!runtime->event)
++		return;
++	scoped_guard(spinlock_irq, lock)
++		runtime->event_stop = true;
++	/* In this order: the first can pass its input on to the second */
++	kthread_cancel_work_sync(&runtime->event_work);
++	cancel_work_sync(&runtime->event_long_work);
++	scoped_guard(spinlock_irq, lock) {
++		runtime->event_busy = false;
++		runtime->event_stop = false;
++	}
++}
++
+ /* buffer refcount management: call with substream->lock held */
+ static inline void snd_rawmidi_buffer_ref(struct snd_rawmidi_runtime *runtime)
+ {
+@@ -164,7 +228,8 @@
+ 		return -ENOMEM;
+ 	runtime->substream = substream;
+ 	init_waitqueue_head(&runtime->sleep);
+-	INIT_WORK(&runtime->event_work, snd_rawmidi_input_event_work);
++	kthread_init_work(&runtime->event_work, snd_rawmidi_input_event_work);
++	INIT_WORK(&runtime->event_long_work, snd_rawmidi_input_event_long_work);
+ 	runtime->event = NULL;
+ 	runtime->buffer_size = PAGE_SIZE;
+ 	runtime->avail_min = 1;
+@@ -219,7 +284,7 @@
+ 		return;
+ 	substream->ops->trigger(substream, up);
+ 	if (!up)
+-		cancel_work_sync(&substream->runtime->event_work);
++		snd_rawmidi_cancel_event(substream->runtime);
+ }
+ 
+ static void __reset_runtime_ptrs(struct snd_rawmidi_runtime *runtime,
+@@ -639,7 +704,7 @@
+ 	}
+ 	/* Drain input work queued after the earlier cancellation. */
+ 	if (substream->stream == SNDRV_RAWMIDI_STREAM_INPUT)
+-		cancel_work_sync(&substream->runtime->event_work);
++		snd_rawmidi_cancel_event(substream->runtime);
+ 	substream->ops->close(substream);
+ 	if (substream->runtime->private_free)
+ 		substream->runtime->private_free(substream);
+@@ -1299,7 +1364,7 @@
+ 	}
+ 	if (result > 0) {
+ 		if (runtime->event)
+-			schedule_work(&runtime->event_work);
++			snd_rawmidi_queue_event(runtime);
+ 		else if (__snd_rawmidi_ready(runtime))
+ 			wake_up(&runtime->sleep);
+ 	}
+@@ -2232,6 +2297,13 @@
+ 
+ static int __init alsa_rawmidi_init(void)
+ {
++	struct kthread_worker *worker;
++
++	worker = kthread_create_worker(0, "snd-midi");
++	if (IS_ERR(worker))
++		return PTR_ERR(worker);
++	sched_set_fifo_low(worker->task);
++	snd_rawmidi_worker = worker;
+ 
+ 	snd_ctl_register_ioctl(snd_rawmidi_control_ioctl);
+ 	snd_ctl_register_ioctl_compat(snd_rawmidi_control_ioctl);
+@@ -2259,6 +2331,7 @@
+ {
+ 	snd_ctl_unregister_ioctl(snd_rawmidi_control_ioctl);
+ 	snd_ctl_unregister_ioctl_compat(snd_rawmidi_control_ioctl);
++	kthread_destroy_worker(snd_rawmidi_worker);
+ }
+ 
+ module_init(alsa_rawmidi_init)
+--- a/sound/core/seq/seq_midi.c
++++ b/sound/core/seq/seq_midi.c
+@@ -64,7 +64,8 @@
+ static DEFINE_MUTEX(register_mutex);
+ 
+ /* handle rawmidi input event (MIDI v1.0 stream) */
+-static void snd_midi_input_event(struct snd_rawmidi_substream *substream)
++static void snd_midi_input_event(struct snd_rawmidi_substream *substream,
++				 size_t count)
+ {
+ 	struct snd_rawmidi_runtime *runtime;
+ 	struct seq_midisynth *msynth;
+@@ -87,10 +88,12 @@
+ 	}
+ 
+ 	memset(&ev, 0, sizeof(ev));
+-	while (runtime->avail > 0) {
+-		res = snd_rawmidi_kernel_read(substream, buf, sizeof(buf));
++	while (count > 0 && runtime->avail > 0) {
++		res = snd_rawmidi_kernel_read(substream, buf,
++					      min(count, sizeof(buf)));
+ 		if (res <= 0)
+ 			continue;
++		count -= res;
+ 		if (msynth->parser == NULL)
+ 			continue;
+ 		pbuf = buf;
