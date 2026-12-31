@@ -23,6 +23,7 @@ GPU = "drivers/gpu/drm/etnaviv"
 FUNCTIONS = (
     "static void etnaviv_gpu_load_clock(",
     "static void etnaviv_gpu_load_fscale(",
+    "static void etnaviv_gpu_update_wait(",
     "static void etnaviv_gpu_update_clock(",
     "static int etnaviv_gpu_clk_enable(",
     "static int etnaviv_gpu_clk_disable(",
@@ -54,12 +55,13 @@ FUNCTIONS = (
     "static int etnaviv_gpu_rpm_resume(",
 )
 # Not in a tree without patches 0122 and 0124.
-OPTIONAL = {"static void etnaviv_gpu_load_fscale(", "void etnaviv_gpu_rest(", "static void etnaviv_gpu_end_rest(",
+OPTIONAL = {"static void etnaviv_gpu_load_fscale(", "static void etnaviv_gpu_update_wait(",
+            "void etnaviv_gpu_rest(", "static void etnaviv_gpu_end_rest(",
             "static int etnaviv_gpu_wake(", "bool etnaviv_gpu_hold(", "void etnaviv_gpu_release(",
             "static int etnaviv_gpu_ungate(", "static void etnaviv_gpu_gate(", "static void etnaviv_gpu_inner_clocks(",
             "static void etnaviv_gpu_irq_off(", "static void etnaviv_gpu_irq_on(",
             "static u16 etnaviv_gpu_init_idleloop(", "static void etnaviv_gpu_start_fe_idleloop("}
-CASES = ("start", "events", "awake", "gating", "wait", "rest", "rest-off", "restless", "pick-up", "stuck", "timeout",
+CASES = ("start", "events", "awake", "gating", "wait", "rest", "rest-off", "restless", "pick-up", "stop", "stuck", "timeout",
          "hang", "sync", "threads", "threads-alone", "threads-off")
 
 
@@ -112,7 +114,7 @@ def main():
                         "-I", root, "-I", driver, Path(__file__).resolve().with_suffix(".c"), "-o", "check"],
                        cwd=root, check=True)
         for case in args.case or CASES:
-            if case in ("rest", "restless", "pick-up", "sync") and not rest:
+            if case in ("rest", "restless", "pick-up", "stop", "sync") and not rest:
                 print(f"{case}: skipped, this tree does not stop an idle GPU")
                 continue
             if subprocess.run(["./check", case, str(args.runs)], cwd=root, timeout=600).returncode:

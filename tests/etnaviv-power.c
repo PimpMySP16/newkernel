@@ -991,6 +991,26 @@ static void test_wait(void)
 		if (ns < 20000 || ns > 32000)
 			FAIL("the front end waits %llu ns at cooling level %u", (unsigned long long)ns, level);
 	}
+#if REST
+	/* It is stopped after the job, so it looks more often. 200 cycles are the least. */
+	for (level = 0; level <= 6; level++) {
+		unsigned int least = 200 * 1000000000ull / (gpu.base_rate_core >> level);
+		u64 ns;
+
+		etnaviv_idle_stop = true;
+		CHECK(!etnaviv_gpu_cooling_set_cur_state(&cooling, level));
+		one_job(1000);
+		ns = gpu.fe_waitcycles * 1000000000ull / (gpu.base_rate_core >> level);
+		if (ns > (least > 2000 ? least : 2000))
+			FAIL("the front end waits %llu ns before a rest at cooling level %u", (unsigned long long)ns, level);
+		/* The next job sees the switch */
+		etnaviv_idle_stop = false;
+		one_job(1000);
+		ns = gpu.fe_waitcycles * 1000000000ull / (gpu.base_rate_core >> level);
+		if (ns < 20000)
+			FAIL("the front end waits only %llu ns at cooling level %u", (unsigned long long)ns, level);
+	}
+#endif
 }
 
 static void test_rest(void)
@@ -1152,6 +1172,35 @@ static void test_pick_up(void)
 		if (worst > (idle ? 2000 : 33000))
 			FAIL("a job waited %llu ns", (unsigned long long)worst);
 	}
+#endif
+}
+
+/* The thread that cleans up after a job waits until the front end has stopped */
+static void test_stop(void)
+{
+#if REST
+	u64 worst = 0, sum = 0, before;
+	unsigned int run;
+
+	reset(1);
+	etnaviv_idle_stop = true;
+	for (run = 0; run < 500; run++) {
+		CHECK(run_job(100));
+		while (!interrupt())
+			sleep_for(100);
+		busy_tail = 0;
+		sleep_for(rnd(20000));
+		before = now;
+		while (free_jobs())
+			;
+		CHECK(gpu.resting);
+		sum += now - before;
+		worst = now - before > worst ? now - before : worst;
+		sleep_for(rnd(100000));
+	}
+	printf("stop: %llu ns on average, %llu at worst\n", (unsigned long long)sum / run, (unsigned long long)worst);
+	if (worst > 12000)
+		FAIL("it took %llu ns to stop", (unsigned long long)worst);
 #endif
 }
 
@@ -1501,6 +1550,8 @@ int main(int argc, char **argv)
 		test_restless();
 	else if (!strcmp(test_case, "pick-up"))
 		test_pick_up();
+	else if (!strcmp(test_case, "stop"))
+		test_stop();
 	else if (!strcmp(test_case, "stuck"))
 		test_stuck();
 	else if (!strcmp(test_case, "timeout"))
