@@ -1,0 +1,71 @@
+Subject: fat: let fsync wait for what another thread is writing
+
+fsync could return before the size and the first cluster of a file were on the
+disk, if another thread was writing the inode: the periodic writeback, syncfs, or
+another fsync. That thread marks the inode clean before it writes the directory
+entry, or it only marks the buffer of the entry dirty. fsync skips an inode that
+is clean.
+
+The same holds for the FAT. fsync takes its dirty buffers off a list to write
+them. Another fsync finds the list empty and returns, but its part of the FAT may
+not be on the disk yet.
+
+Always call fat_sync_inode(). It writes the entry if it has changed, writes the
+buffer if it is dirty, waits if it is being written, and does nothing else. So a
+second write only happens if it is needed. And let only one thread at a time
+write the FAT for an fsync.
+
+fdatasync() now also writes a new time of the file. FAT keeps it in steps of two
+seconds, so that is one sector at most every two seconds.
+
+---
+--- a/fs/fat/fat.h
++++ b/fs/fat/fat.h
+@@ -79,6 +79,7 @@
+ 	struct mutex fat_lock;
+ 	struct mutex nfs_build_inode_lock;
+ 	struct mutex s_lock;
++	struct mutex fat_sync_lock;	/* one fsync at a time writes the FAT */
+ 	unsigned int prev_free;      /* previously allocated cluster number */
+ 	unsigned int free_clusters;  /* -1 if undefined */
+ 	unsigned int free_clus_valid; /* is free_clusters valid? */
+--- a/fs/fat/file.c
++++ b/fs/fat/file.c
+@@ -186,13 +186,26 @@
+ int fat_file_fsync(struct file *filp, loff_t start, loff_t end, int datasync)
+ {
+ 	struct inode *inode = filp->f_mapping->host;
++	struct msdos_sb_info *sbi = MSDOS_SB(inode->i_sb);
+ 	int err;
+ 
+ 	err = __generic_file_fsync(filp, start, end, datasync);
+ 	if (err)
+ 		return err;
+ 
+-	err = sync_mapping_buffers(MSDOS_SB(inode->i_sb)->fat_inode->i_mapping);
++	/*
++	 * An inode is clean as soon as another thread starts to write it, and
++	 * its entry may be in a dirty buffer still. This waits for the entry,
++	 * and writes only what is not on the disk.
++	 */
++	err = fat_sync_inode(inode);
++	if (err)
++		return err;
++
++	/* Else the list is empty while another thread writes what was in it. */
++	mutex_lock(&sbi->fat_sync_lock);
++	err = sync_mapping_buffers(sbi->fat_inode->i_mapping);
++	mutex_unlock(&sbi->fat_sync_lock);
+ 	if (err)
+ 		return err;
+ 
+--- a/fs/fat/inode.c
++++ b/fs/fat/inode.c
+@@ -1646,6 +1646,7 @@
+ 	}
+ 
+ 	mutex_init(&sbi->s_lock);
++	mutex_init(&sbi->fat_sync_lock);
+ 	sbi->cluster_size = sb->s_blocksize * sbi->sec_per_clus;
+ 	sbi->cluster_bits = ffs(sbi->cluster_size) - 1;
+ 	sbi->fats = bpb.fat_fats;
