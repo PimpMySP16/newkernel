@@ -120,6 +120,8 @@
 0235-fat-step-over-used-entries-when-adding-one.patch
 0236-fat-step-directly-to-the-next-block-of-a-folder.patch
 0237-block-read-ahead-in-whole-requests.patch
+0238-fat-do-not-write-an-entry-that-has-not-changed.patch
+0239-fat-let-fsync-wait-for-what-is-being-written.patch
 0133-fs-shrink-caches-with-shorter-locks.patch
 
 # Address translation
