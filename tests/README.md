@@ -40,9 +40,10 @@ In GitHub Actions (see [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)
 - [`test_djs_peripherals.py`](test_djs_peripherals.py) (74) — The DJS-1000 screen, GPU, touch strip and internal storage as compiled, with the diagnostic tree and the wiring the SP-16 tree shares. Skipped unless the kernel headers (`SP16_WORK_DIR`) and `dtc` are available.
 - [`test_board_image.py`](test_board_image.py) (23) — The board images: what `tools/check-board-image.py` accepts and refuses, and the launcher refusing the other unit's image, on built and compiled device trees.
 - [`test_hw_check.py`](test_hw_check.py) (63) — The guided hardware check app: `run.sh` under `sh` and BusyBox ash on a fake `/sys` and `/proc` and with only the commands the image has, the refusals of `hw-check`, when its guided flow (compiled with fake sound calls) lets sound out and drives the OUTPUT 2 mute, how it reads the pad words, the choice of its tests, the read test that leaves the internal storage as it was, its `app.ini` and splash picture and the panel frames of `initramfs/djs_panel.h`. Linux or WSL.
+- [`test_touch_strip.py`](test_touch_strip.py) (7) — The touch strip reader `userspace/touch-strip`, compiled for the host against a model of the AD7147, its INT line and spidev (`touch-strip.c`): stock's arithmetic, one sleep per scan, lost signals, late reads, a chip that stops and the calibration rule. Linux.
 - The remaining `test_*.py` files hold audio route, board, kernel config, thermal and timer checks (43).
 
-**Total:** 644 tests (`python3 -m unittest discover -s tests -v`). Wave 7B silicon/handoff regressions are integrated across Waves 2/3/4/8.
+**Total:** 651 tests (`python3 -m unittest discover -s tests -v`). Wave 7B silicon/handoff regressions are integrated across Waves 2/3/4/8.
 
 ## Sandbox Isolation & Clean-Room Rules
 
