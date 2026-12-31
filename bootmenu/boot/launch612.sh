@@ -163,7 +163,7 @@ CMD="nohz_full=3 rcu_nocbs=3 panic=10${IP:+ $IP} fec.macaddr=0x$(echo $mac | sed
 DEV=""; HPORT=""
 if [ -f "$F/devaccess.conf" ]; then
   for k in ssh telnet http; do
-    [ "$(tr -d '\r' < "$F/devaccess.conf" | sed -n "s/^[[:space:]]*$k[[:space:]]*=[[:space:]]*\([0-9]*\).*/\1/p" | tail -1)" = 1 ] && DEV="$DEV,$k"
+    [ "$(tr -d '\r' < "$F/devaccess.conf" | sed -n "s/^[[:space:]]*${k}[[:space:]]*=[[:space:]]*\([0-9]*\).*/\1/p" | tail -1)" = 1 ] && DEV="$DEV,$k"
   done
   HPORT=$(tr -d '\r' < "$F/devaccess.conf" | sed -n 's/^[[:space:]]*http_port[[:space:]]*=[[:space:]]*\([0-9]\{1,5\}\)[[:space:]]*$/\1/p' | tail -1)
 elif [ -f "$F/devaccess" ]; then DEV=",ssh,http"; fi             # telnet only with telnet=1

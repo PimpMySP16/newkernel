@@ -63,13 +63,13 @@ logs() { grep -q "$1" "$F/bootmenu.log" 2>/dev/null; }
 
 # 1. no eMMC install: the stick session, as today
 fresh; plug; settle 10
-check "no eMMC install: returns to udev at once" '[ $RET -le 1 ]'
+check "no eMMC install: returns to udev at once" "[ $RET -le 1 ]"
 check "no eMMC install: the stick session" '[ "$(started)" = "$F" ] && logs "no eMMC install: stick session"'
 check "no eMMC install: the stick's files in the session stage, the waiter's copy gone" '[ -f $S/bin/ember16boot ] && [ "$(cat $S/usb.path)" = "$F" ] && [ ! -d $T/bootmenu.stick ]'
 
 # 2. eMMC install, bootfail 0: the stick steps aside, the hook's session runs
 fresh; install_emmc 0; stock; emmc_session 3; plug
-check "eMMC install: returns to udev at once" '[ $RET -le 1 ]'
+check "eMMC install: returns to udev at once" "[ $RET -le 1 ]"
 ( sleep 1; ln -sf /dev/subucom_spi0 "$P/701/fd/9" ) &
 settle 20
 check "eMMC install: the step-aside line" 'logs "eMMC install (bootfail 0): eMMC first, stick session not started"'
@@ -99,7 +99,7 @@ check "bootfail 3 after stock, the hook ran: the stick steps aside" '[ "$(starte
 # 4. eMMC install but the hook never comes (old or broken eMMC image): the stick after the bound
 fresh; install_emmc 1; stock; t0=$(date +%s); plug; settle 25; t=$(( $(date +%s) - t0 ))
 check "hook never comes: the stick session after the bound" '[ "$(started)" = "$F" ] && logs "starting the stick session after all"'
-check "hook never comes: not before panel wait + grace (3 + 2 s)" '[ $t -ge 5 ]'
+check "hook never comes: not before panel wait + grace (3 + 2 s)" "[ $t -ge 5 ]"
 fresh; install_emmc 0; stock; ( sleep 1; ln -sf /dev/subucom_spi0 "$P/701/fd/9" ) & plug; settle 20
 check "panel opens, no session within the grace: the stick" '[ "$(started)" = "$F" ]'
 
@@ -119,6 +119,10 @@ check "eMMC mounted after the stick: waited for it, eMMC first" 'logs "eMMC firs
 # 7. hot plug long after boot, eMMC install but no session (it ended): the stick at once
 fresh 400; install_emmc 0; stock panel; plug; settle 10
 check "late hot plug, no session: the stick at once" '[ "$(started)" = "$F" ] && logs "long over"'
+
+# 7b. a stick that takes no log (write-protected, or damaged and read-only): its menu all the same
+fresh; mkdir "$F/bootmenu.log"; plug; settle 25
+check "no log can be written on the stick: its session all the same" '[ "$(started)" = "$F" ] && [ -f "$T/bootmenu.log" ]'
 
 # 8. a session already running: nothing at all
 fresh; install_emmc 0; emmc_session 0; sleep 1; plug; settle 5
