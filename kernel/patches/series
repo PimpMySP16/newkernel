@@ -119,6 +119,7 @@
 0234-fat-find-a-free-short-name-in-one-pass.patch
 0235-fat-step-over-used-entries-when-adding-one.patch
 0236-fat-step-directly-to-the-next-block-of-a-folder.patch
+0237-block-read-ahead-in-whole-requests.patch
 0133-fs-shrink-caches-with-shorter-locks.patch
 
 # Address translation

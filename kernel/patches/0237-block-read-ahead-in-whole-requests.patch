@@ -1,0 +1,34 @@
+Subject: block: read ahead in whole requests
+
+The default read-ahead is 128 KB, but usb-storage takes at most 120 KB in one
+request. So each window ends with a request of 8 KB. A program that announces
+sequential reading gets 256 KB: two requests of 120 KB and one of 16 KB.
+
+Every request costs a USB stick some time, however small it is. And its queue
+holds only two requests, so the third one makes the reading program wait for the
+stick instead of working on what it has.
+
+If the largest request is smaller than the default window, round the window down
+to a multiple of it. For usb-storage that is 120 KB. The FAT code does the same
+when it reads its table ahead. Devices with requests of 128 KB or more, such as
+the internal storage, keep 128 KB. Another size set through sysfs stays.
+
+---
+--- a/block/blk-settings.c
++++ b/block/blk-settings.c
+@@ -70,6 +70,15 @@
+ 				lim->io_opt * 2 / PAGE_SIZE,
+ 				VM_READAHEAD_PAGES);
+ 	bdi->io_pages = lim->max_sectors >> PAGE_SECTORS_SHIFT;
++
++	/*
++	 * If the largest request is a little smaller than the default window,
++	 * a small request ends each window. Round the default down to a whole
++	 * request then. Leave a size that somebody has chosen as it is.
++	 */
++	if (bdi->ra_pages == VM_READAHEAD_PAGES && bdi->io_pages &&
++	    bdi->io_pages < VM_READAHEAD_PAGES)
++		bdi->ra_pages = rounddown(VM_READAHEAD_PAGES, bdi->io_pages);
+ }
+ 
+ static int blk_validate_zoned_limits(struct queue_limits *lim)
