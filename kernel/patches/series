@@ -120,6 +120,10 @@
 0138-writeback-let-other-threads-run-while-queueing.patch
 0136-fat-skip-other-names-without-converting-them.patch
 0137-fat-start-a-search-at-the-last-entry.patch
+0191-fat-reduce-work-when-looking-up-a-name.patch
+0234-fat-find-a-free-short-name-in-one-pass.patch
+0235-fat-step-over-used-entries-when-adding-one.patch
+0236-fat-step-directly-to-the-next-block-of-a-folder.patch
 0133-fs-shrink-caches-with-shorter-locks.patch
 
 # Address translation
@@ -173,6 +177,8 @@
 0203-alsa-rawmidi-wake-drains-on-completion.patch
 0200-alsa-rawmidi-bound-output-peek-before-copying.patch
 0231-alsa-rawmidi-shorten-the-input-of-one-message.patch
+0196-alsa-rawmidi-skip-empty-input-wakeups.patch
+0205-alsa-rawmidi-copy-input-before-reusing-ring-slots.patch
 0167-alsa-serial-generic-send-the-last-bytes-before-close.patch
 0168-alsa-serial-generic-drop-bytes-that-no-program-listens-to.patch
 0169-serdev-serve-the-port-with-a-real-time-thread.patch
@@ -182,6 +188,7 @@
 0204-alsa-usb-classify-midi-data-before-system-status.patch
 0206-alsa-usb-submit-midi-under-the-endpoint-lock.patch
 0212-alsa-usb-encode-one-complete-channel-message.patch
+0197-alsa-usb-avoid-rearming-active-midi-inputs.patch
 0230-alsa-usb-deliver-the-midi-packets-of-a-transfer-together.patch
 0173-usb-gadget-s1r72v27-fix-races-when-other-cpus-send-or.patch
 0174-usb-gadget-s1r72v27-refill-the-fifo-before-giving-a.patch
