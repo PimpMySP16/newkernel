@@ -164,19 +164,25 @@ check "recovery after a cut REMOVE: the orphan backup and the .del gone, nothing
 # 15. the shared 6.12 kernel with a kernel=6.12 app (rows: EMBER16, K612 APP, OTHER APP@internal)
 check "kernel offered when the internal storage has none" '[ "$("$B" kernel-offer --internal $I --kernel $U/kernel 2>/dev/null)" = offer ]'
 stick --keys "down,push" || true
-check "the 6.12 app's screen says the stick has a kernel" 'grep -q "k612@stick: actions RUN FROM USB / INSTALL TO INTERNAL / BACK | NOT ON THE INTERNAL STORAGE YET | THE STICK ALSO HAS A LINUX 6.12 KERNEL" $W/m.err'
-stick --keys "down,push,down,push,push" || true
-check "install + COPY THE KERNEL TOO: app and kernel in place" 'same $U/apps/k612 $I/apps/k612 && same $U/kernel $I/kernel && grep -q "result: INSTALLED" $W/m.err'
+check "the 6.12 app's screen says the stick has a kernel" 'grep -q "k612@stick: actions RUN FROM USB / INSTALL TO INTERNAL / BACK | NOT ON THE INTERNAL STORAGE YET | ITS LINUX 6.12 IS COPIED WITH IT" $W/m.err'
+stick --keys "down,push,down,push" || true
+check "install: app and its kernel in place, nothing asked" 'same $U/apps/k612 $I/apps/k612 && same $U/kernel $I/kernel && grep -q "result: INSTALLED" $W/m.err'
 check "kernel no longer offered" '[ "$("$B" kernel-offer --internal $I --kernel $U/kernel 2>/dev/null)" = no ]'
 # [internal start] the menu itself and the default go along; a newer internal menu stays; other lines of bootmenu.conf stay
 B1=$W/ib; rm -rf "$B1"; mkdir -p "$B1/stick" "$B1/root"; echo menuNEW > "$B1/stick/autoexec.bin"; echo 5 > "$B1/stick/bootmenu.version"; printf 'timeout=3\ndefault=sp16app\nssh=0' > "$B1/root/bootmenu.conf"; echo menuOLD > "$B1/root/autoexec.bin"
 mkdir -p "$B1/root/apps"
-check "install-boot: the menu, its number and the default; the old menu kept, other lines kept" '"$B" install-boot --internal "$B1/root" --from "$B1/stick" sp16app612 > /dev/null 2>&1 && [ "$(cat $B1/root/autoexec.bin)" = menuNEW ] && [ "$(cat $B1/root/autoexec.bin.prev)" = menuOLD ] && [ "$(cat $B1/root/bootmenu.version)" = 5 ] && [ "$(cat $B1/root/bootmenu.conf)" = "$(printf "timeout=3\ndefault=sp16app612\nssh=0")" ]'
+check "install-boot: the menu, its number and the default; the old menu kept, other lines kept" '"$B" install-boot --internal "$B1/root" --from "$B1/stick" sp16app612 > /dev/null 2>&1 && [ "$(cat $B1/root/autoexec.bin)" = menuNEW ] && [ "$(cat $B1/root/autoexec.bin.prev)" = menuOLD ] && [ "$(cat $B1/root/bootmenu.version)" = 5 ] && [ "$(cat $B1/root/bootmenu.conf)" = "$(printf "timeout=3\ndefault=none\nssh=0")" ]'
 echo menuOLDER > "$B1/stick/autoexec.bin"; echo 4 > "$B1/stick/bootmenu.version"
 check "install-boot: an older menu never replaces a newer one" '"$B" install-boot --internal "$B1/root" --from "$B1/stick" sp16app612 > /dev/null 2>&1 && [ "$(cat $B1/root/autoexec.bin)" = menuNEW ]'
 mkdir -p "$B1/root/apps/driftos"; echo name=D > "$B1/root/apps/driftos/app.ini"; printf 'default=driftos\n' > "$B1/root/bootmenu.conf"
 check "install-boot: the player's own default stays while that app is there" '"$B" install-boot --internal "$B1/root" --from "$B1/stick" sp16app612 > /dev/null 2>&1 && [ "$(cat $B1/root/bootmenu.conf)" = default=driftos ]'
-rm -rf "$B1/root"; mkdir -p "$B1/root/apps"; check "install-boot: a unit that never had the menu" '"$B" install-boot --internal "$B1/root" --from "$B1/stick" sp16app612 > /dev/null 2>&1 && [ -f $B1/root/autoexec.bin ] && [ "$(cat $B1/root/bootmenu.conf)" = default=sp16app612 ]'
+rm -rf "$B1/root"; mkdir -p "$B1/root/apps"; check "install-boot: a unit that never had the menu" '"$B" install-boot --internal "$B1/root" --from "$B1/stick" sp16app612 > /dev/null 2>&1 && [ -f $B1/root/autoexec.bin ] && [ "$(cat $B1/root/bootmenu.conf)" = default=none ]'
+# the menu after a quit (k612.menu + its app) goes along, and a stick without one changes nothing
+mkdir -p "$B1/stick/apps/bootmenu612"; printf 'name=M\nexe=m\nkernel=6.12\nhidden=1\n' > "$B1/stick/apps/bootmenu612/app.ini"; echo prog1 > "$B1/stick/apps/bootmenu612/m"; echo bootmenu612 > "$B1/stick/k612.menu"
+check "install-boot: the menu after a quit goes along" '"$B" install-boot --internal "$B1/root" --from "$B1/stick" sp16app612 > /dev/null 2>&1 && [ "$(cat $B1/root/k612.menu)" = bootmenu612 ] && same $B1/stick/apps/bootmenu612 $B1/root/apps/bootmenu612'
+echo prog2 > "$B1/stick/apps/bootmenu612/m"; check "install-boot: a newer one replaces it" '"$B" install-boot --internal "$B1/root" --from "$B1/stick" sp16app612 > /dev/null 2>&1 && [ "$(cat $B1/root/apps/bootmenu612/m)" = prog2 ]'
+rm "$B1/stick/k612.menu"; check "install-boot: a stick without it leaves it" '"$B" install-boot --internal "$B1/root" --from "$B1/stick" sp16app612 > /dev/null 2>&1 && [ -f $B1/root/k612.menu ]'
+echo ../x > "$B1/stick/k612.menu"; check "install-boot: a strange name there is ignored" '"$B" install-boot --internal "$B1/root" --from "$B1/stick" sp16app612 > /dev/null 2>&1 && [ "$(cat $B1/root/k612.menu)" = bootmenu612 ]'
 # a stick copied on a Mac: ._ files beside every file, .DS_Store
 printf 'Mac OS X' > "$U/kernel/._zImage-sp16-dtb.sha256"; printf 'Mac' > "$U/apps/k612/._run.sh"; printf 'x' > "$U/apps/k612/.DS_Store"; rm -rf "$W/mac"; mkdir -p "$W/mac/sp16boot"
 check "a stick copied on a Mac installs, without the Mac's own files" '"$B" install --internal "$W/mac/sp16boot" --from "$U/apps/k612" --kernel "$U/kernel" k612 > "$W/mac.txt" 2>&1; [ -f "$W/mac/sp16boot/apps/k612/run.sh" ] && [ -f "$W/mac/sp16boot/kernel/zImage-sp16-dtb" ] && [ -z "$(find "$W/mac" -name "._*" -o -name .DS_Store)" ]'
@@ -184,10 +190,10 @@ rm -f "$U/kernel/._zImage-sp16-dtb.sha256" "$U/apps/k612/._run.sh" "$U/apps/k612
 echo "kept" > "$I/kernel/notes.txt"; cp -R "$I/kernel" "$W/kernel-1"
 head -c 700000 /dev/urandom > "$U/kernel/zImage-sp16-dtb"; echo "$(sha "$U/kernel/zImage-sp16-dtb")  zImage-sp16-dtb" > "$U/kernel/zImage-sp16-dtb.sha256"
 sed -i '' 's/0.5/0.6/' "$U/apps/k612/app.ini"
-stick --keys "down,push,down,push,down,push" || true
-check "APP ONLY: the kernel untouched" 'same $W/kernel-1 $I/kernel && [ "$(ver $I/apps/k612)" = 0.6 ]'
+stick --keys "down,push,down,push" || true
+check "update: a newer kernel comes along by itself, nothing asked" '[ "$(sha $I/kernel/zImage-sp16-dtb)" = "$(sha $U/kernel/zImage-sp16-dtb)" ] && [ -f $I/kernel/notes.txt ] && [ "$(ver $I/apps/k612)" = 0.6 ]'
 sed -i '' 's/0.6/0.7/' "$U/apps/k612/app.ini"
-stick --keys "down,push,down,push,push" || true
+stick --keys "down,push,down,push" || true
 check "kernel update: new image in, notes.txt kept, the old kernel as .install/@kernel.prev" '[ "$(sha $I/kernel/zImage-sp16-dtb)" = "$(sha $U/kernel/zImage-sp16-dtb)" ] && [ -f $I/kernel/notes.txt ] && same $W/kernel-1 "$I/.install/@kernel.prev"'
 head -c 700000 /dev/urandom > "$U/kernel/zImage-sp16-dtb"   # its .sha256 is now wrong
 sed -i '' 's/0.7/0.8/' "$U/apps/k612/app.ini"; cp -R "$I/kernel" "$W/kernel-2"; cp -R "$I/apps/k612" "$W/k612-07"

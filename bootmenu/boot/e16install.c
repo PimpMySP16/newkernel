@@ -660,6 +660,20 @@ static int put_file(const char *dst, const char *src, const char *text, size_t n
     if (bad || rename(tmp, dst)) { unlink(tmp); return -1; }
     return 0;
 }
+/* the menu that shows after a quit without a restart (k612.menu names its folder in apps/, docs/BOOT_612_MENU.md): goes along. Without it a
+ * quit restarts, as before: so a failure here is only logged */
+static void quick_menu(const char *root, const char *stick)
+{
+    char s[1100], d[1100], src[1100], ini[1100], q[64] = "", why[300] = ""; FILE *f;
+    if (jp(s, sizeof s, stick, "k612.menu") || jp(d, sizeof d, root, "k612.menu") || !(f = fopen(s, "r"))) return;
+    if (fscanf(f, "%40s", q) != 1) q[0] = 0;
+    fclose(f);
+    if (!id_ok(q) || snprintf(src, sizeof src, "%s/apps/%s", stick, q) >= (int)sizeof src || jp(ini, sizeof ini, src, "app.ini") || !is_reg(ini)) return;
+    if (snprintf(ini, sizeof ini, "%s/apps/%s", root, q) >= (int)sizeof ini) return;
+    if (e16i_compare(src, ini) && e16i_install(root, q, src, NULL, NULL, NULL, why, sizeof why)) { LOG("the menu after a quit was not copied: %s", why); return; }
+    if (put_file(d, s, NULL, 0)) { LOG("k612.menu was not copied"); return; }
+    sync_all(root); LOG("the menu after a quit (%s) is in place", q);
+}
 int e16i_install_boot(const char *root, const char *stick, const char *id, char *msg, size_t ml)
 {
     char s[1100], d[1100], prev[1100], conf[8192], line[1024]; size_t n = 0; int seen = 0, vs, vi; FILE *f;
@@ -682,16 +696,17 @@ int e16i_install_boot(const char *root, const char *stick, const char *id, char 
                 seen = 1; if (e) sscanf(e + 1, " %63[^ \t\r\n@]", now);
                 /* the player's choice stays while that app is there; an app's older id (sp16app -> sp16app612) gives way to the newer one */
                 if (snprintf(ini, sizeof ini, "%s/apps/%s/app.ini", root, now) >= (int)sizeof ini || !now[0] || !is_reg(ini) || (!strncmp(id, now, strlen(now)) && strcmp(id, now)))
-                    snprintf(line, sizeof line, "default=%s\n", id);
+                    snprintf(line, sizeof line, "default=none\n");      /* never a choice: it came with a download */
             }
             if (n + strlen(line) >= sizeof conf - 80) { fclose(f); MSG("bootmenu.conf is too long: not changed."); return -1; }
             memcpy(conf + n, line, strlen(line)); n += strlen(line);
         }
         fclose(f); if (n && conf[n - 1] != '\n') conf[n++] = '\n';
     }
-    if (!seen) n += (size_t)snprintf(conf + n, sizeof conf - n, "default=%s\n", id);
+    if (!seen) n += (size_t)snprintf(conf + n, sizeof conf - n, "default=none\n");      /* the menu comes up; SET DEFAULT in it changes that */
     if (put_file(s, NULL, conf, n)) { MSG("bootmenu.conf could not be written (%s).", strerror(errno)); return -1; }
-    sync_all(root); LOG("install %s: the start menu (%d) and default=%s are in place", id, vs, id);
+    sync_all(root); LOG("install %s: the start menu (%d) is in place", id, vs);
+    quick_menu(root, stick);
     return 0;
 }
 
