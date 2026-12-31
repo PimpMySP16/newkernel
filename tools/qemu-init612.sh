@@ -3,7 +3,7 @@
 # menu starts a 6.12 app (boot contract 0.2), with a FAT "USB stick" that holds
 # sp16boot/apps/demo, then check the stick afterwards.
 #
-#   sh tools/qemu-init612.sh [--fallback] [--menu] IMAGE
+#   sh tools/qemu-init612.sh [--fallback] [--menu] [--mac-stick] IMAGE
 #
 # Needs qemu-system-arm, python3 and mtools + dosfstools (mformat/mcopy/mtype,
 # mkfs.vfat). The FEC PHY does not link in QEMU, so the network part only
@@ -21,6 +21,8 @@
 # k612.menu names a menu app that beats and picks "two", a 6.12 app on the same
 # kernel; "two" starts in place (keeper deadline disarmed twice, no restart in
 # between) and asks for second_app, which then ends in the normal restart.
+# --mac-stick: a GUID partition map with a small FAT32 "EFI" partition first and the
+# player's partition second, as Disk Utility makes it.
 # --fallback: reboot -f is replaced by "true" (an init environment word on the
 # command line); with sysrq b ahead of it the result is the same here.
 # QEMU_EXTRA: more command-line words (e.g. drm_kms_helper.fbdev_emulation=0:
@@ -29,25 +31,49 @@
 set -eu
 FALLBACK=0
 MENU=0
+MAC=0
 while :; do
     case "${1:-}" in
         --fallback) FALLBACK=1; shift ;;
         --menu) MENU=1; shift ;;
+        --mac-stick) MAC=1; shift ;;
         *) break ;;
     esac
 done
-IMAGE=${1:?usage: qemu-init612.sh [--fallback] [--menu] IMAGE}
+IMAGE=${1:?usage: qemu-init612.sh [--fallback] [--menu] [--mac-stick] IMAGE}
 T=$(mktemp -d)
 trap 'rm -r "$T"' EXIT INT TERM
 
-python3 - "$IMAGE" "$T" <<'PY'
-import struct, sys
+python3 - "$IMAGE" "$T" "$MAC" <<'PY'
+import struct, sys, uuid, zlib
 d = open(sys.argv[1], "rb").read()
 magic, start, end = struct.unpack_from("<III", d, 0x24)
 z = end - start
 assert magic == 0x016F2818 and struct.unpack_from(">I", d, z)[0] == 0xD00DFEED
 open(sys.argv[2] + "/zImage", "wb").write(d[:z])
 open(sys.argv[2] + "/sp16.dtb", "wb").write(d[z:])
+if sys.argv[3] == "1":
+    # 128 MiB, GUID partition map: "EFI" (35 MiB at 1 MiB), then the player's partition (from 36 MiB)
+    n = 128 * 2048
+    img = bytearray(n * 512)
+    img[446:462] = bytes([0, 0, 2, 0, 0xEE, 0xFF, 0xFF, 0xFF]) + struct.pack("<II", 1, n - 1)
+    img[510:512] = b"\x55\xaa"
+    ent = bytearray(128 * 128)
+    parts = (("C12A7328-F81F-11D2-BA4B-00A0C93EC93B", 2048, 36 * 2048 - 1, "EFI System Partition"),
+             ("EBD0A0A2-B9E5-4433-87C0-68B6B72699C7", 36 * 2048, n - 2049, "PLAYER"))
+    for i, (t, a, b, name) in enumerate(parts):
+        ent[i * 128:i * 128 + 128] = (uuid.UUID(t).bytes_le + uuid.uuid4().bytes_le + struct.pack("<QQQ", a, b, 0)
+                                      + name.encode("utf-16-le").ljust(72, b"\0"))
+    disk = uuid.uuid4().bytes_le
+    def head(me, other, at):
+        h = struct.pack("<8sIIIIQQQQ16sQIII", b"EFI PART", 0x10000, 92, 0, 0, me, other, 34, n - 34, disk, at, 128, 128, zlib.crc32(ent))
+        return h[:16] + struct.pack("<I", zlib.crc32(h)) + h[20:]
+    img[512:604] = head(1, n - 1, 2)
+    img[1024:1024 + len(ent)] = ent
+    img[(n - 33) * 512:(n - 1) * 512] = ent
+    img[(n - 1) * 512:(n - 1) * 512 + 92] = head(n - 1, 1, n - 33)
+    open(sys.argv[2] + "/stick.img", "wb").write(img)
+    sys.exit(0)
 # 64 MiB stick, one FAT32 partition from sector 2048
 f = open(sys.argv[2] + "/stick.img", "wb")
 f.truncate(64 * 1024 * 1024)
@@ -57,8 +83,17 @@ f.seek(510)
 f.write(b"\x55\xaa")
 f.close()
 PY
-mkfs.vfat -F 32 --offset 2048 "$T/stick.img" $(( (64 * 2048 - 2048) / 2 )) > /dev/null
-M="-i $T/stick.img@@1M"
+PART=sda1
+if [ "$MAC" = 1 ]; then
+    PART=sda2
+    mkfs.vfat -F 32 -n EFI --offset 2048 "$T/stick.img" $(( 35 * 1024 )) > /dev/null
+    mkfs.vfat -F 32 --offset $(( 36 * 2048 )) "$T/stick.img" $(( 91 * 1024 )) > /dev/null
+    M="-i $T/stick.img@@36M"
+    dd if="$T/stick.img" of="$T/efi.before" bs=1M skip=1 count=35 2>/dev/null
+else
+    mkfs.vfat -F 32 --offset 2048 "$T/stick.img" $(( (64 * 2048 - 2048) / 2 )) > /dev/null
+    M="-i $T/stick.img@@1M"
+fi
 
 mkdir -p "$T/s/sp16boot/apps/demo" "$T/s/sp16boot/ssh"
 printf 'name=QEMU demo\r\nexe=run.sh\r\nkernel=6.12\r\nargs=alpha beta\r\nenv=DEMO_WHERE=${APP_DIR}\r\n' > "$T/s/sp16boot/apps/demo/app.ini"
@@ -125,7 +160,11 @@ fails=0
 need() { if grep -q "$1" "$T/console.log"; then echo "ok    $1"; else echo "MISS  $1"; fails=$((fails + 1)); fi; }
 need 'SP16_WDOG_KEEPER: pid'
 need 'SP16_K612_WDOG: keeper running'
-need 'SP16_K612_MOUNT: /dev/sda1 (usb)'
+need "SP16_K612_MOUNT: /dev/$PART (usb)"
+if [ "$MAC" = 1 ]; then
+    dd if="$T/stick.img" of="$T/efi.after" bs=1M skip=1 count=35 2>/dev/null
+    if cmp -s "$T/efi.before" "$T/efi.after"; then echo "ok    the EFI partition was not written to"; else echo "MISS  the EFI partition was written to"; fails=$((fails + 1)); fi
+fi
 need "SP16_K612_APPINI: name 'QEMU demo', exe 'run.sh', kernel '6.12', args 'alpha beta'"
 need 'QEMU_DEMO_APP_RUNNING args=alpha beta'
 need 'SP16_K612_BOOTS_RESET'
@@ -143,7 +182,7 @@ if [ "$MENU" = 1 ]; then
 fi
 need 'read-only'
 need 'SP16_K612_DEADLINE'
-need 'write cache flushed (/dev/sda1)'
+need "write cache flushed (/dev/$PART)"
 need 'SP16_WDOG_DEADLINE'
 need 'SP16_K612_RESTART: watchdog reset'
 need 'SP16_WDOG_RESTART: timeout 1 s'

@@ -77,6 +77,7 @@ DROPBEAR_KEYS=${SP16_DROPBEAR_KEYS:-/etc/dropbear/authorized_keys}
 UDHCPC_SCRIPT=${SP16_UDHCPC_SCRIPT:-$SELF_DIR/sp16-udhcpc.sh}
 CGI_SRC=${SP16_CGI_SRC:-$SELF_DIR/sp16-status.cgi}
 EMMC_DEV=${SP16_EMMC_DEV:-/dev/mmcblk0p1}
+DEV_DIR=/dev; MOUNT_CMD=mount; UMOUNT_CMD=umount     # the self-test puts its own here
 GOOD_SEC=${SP16_APP_GOOD_SEC:-10}
 REBOOT_CMD=${SP16_REBOOT_CMD:-reboot -f}
 FSYNC_CMD=${SP16_FSYNC_CMD:-$WDOG_TOOL --flush}
@@ -516,6 +517,30 @@ usb_rescue() {
         sleep 1
     done
 }
+usb_parts() {       # the partitions of disk $1 (/dev/sda1 ...), one a line
+    for up_p in "$SYS_ROOT/block/$1/$1"[0-9]*; do
+        [ -e "$up_p" ] && [ -b "$DEV_DIR/${up_p##*/}" ] && echo "$DEV_DIR/${up_p##*/}"
+    done
+    return 0
+}
+# The partition that holds the app. A Mac puts a small FAT "EFI" partition in
+# front of the player's own one (GUID partition map), and stock mounts them all
+# and shows the last: the first partition is not always the stick. Looked at
+# read-only: a partition that is not ours is not written to. One partition: no
+# question. Status 1 = none of them has it (yet).
+usb_pick_part() {
+    upp_all=$(usb_parts "$1")
+    [ -n "$upp_all" ] || return 1
+    [ "$(echo "$upp_all" | wc -l)" -gt 1 ] || { echo "$upp_all"; return 0; }
+    for upp_p in $upp_all; do
+        $MOUNT_CMD -t vfat -o ro,noatime "$upp_p" "$MNT" 2>/dev/null || continue
+        upp_hit=0
+        [ -n "$APP_ID" ] && [ -d "$MNT/${FOLDER:+$FOLDER/}apps/$APP_ID" ] && upp_hit=1
+        $UMOUNT_CMD "$MNT" 2>/dev/null || return 1
+        [ "$upp_hit" = 0 ] || { echo "$upp_p"; return 0; }
+    done
+    return 1
+}
 mount_storage() {
     if [ "$SANDBOX" = 1 ]; then
         [ -d "$MNT" ] || return 1
@@ -539,10 +564,11 @@ mount_storage() {
             [ -b "$EMMC_DEV" ] && ms_dev=$EMMC_DEV
         elif ms_n=$(find_usb_disk); then
             [ -n "$ms_disk_at" ] || ms_disk_at=$(now_s)
-            if [ -e "$SYS_ROOT/block/$ms_n/${ms_n}1" ] && [ -b "/dev/${ms_n}1" ]; then
-                ms_dev=/dev/${ms_n}1
-            elif [ $(( $(now_s) - ms_disk_at )) -ge 3 ] && [ -b "/dev/$ms_n" ]; then
-                ms_dev=/dev/$ms_n
+            if ms_dev=$(usb_pick_part "$ms_n"); then :
+            elif [ $(( $(now_s) - ms_disk_at )) -ge 3 ]; then
+                # no partition has the app: the first one (the reason goes in its log); no partitions: the whole disk
+                ms_dev=$(usb_parts "$ms_n" | head -n 1)
+                [ -n "$ms_dev" ] || [ ! -b "$DEV_DIR/$ms_n" ] || ms_dev=$DEV_DIR/$ms_n
             fi
         fi
         if [ -n "$ms_dev" ]; then
