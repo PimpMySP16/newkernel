@@ -1,0 +1,183 @@
+dmaengine: imx-sdma: restart a core that does not answer on SP-16
+
+Every stream start needs channel 0. When it stops answering, all sound is lost
+until the unit is switched off. Reset the core once, give it back what the
+driver had written (kept in memory: the registers may be wiped) and its
+scripts, and run the command again.
+
+--- a/drivers/dma/imx-sdma.c	2026-12-31 00:39:17
++++ b/drivers/dma/imx-sdma.c	2026-12-31 00:44:41
+@@ -563,6 +563,13 @@
+ 	/* clock ratio for AHB:SDMA core. 1:1 is 1, 2:1 is 0*/
+ 	bool				clk_ratio;
+ 	bool                            fw_loaded;
++	/* The RAM scripts, kept so that a restarted core gets them back. */
++	dma_addr_t			fw_phys;
++	u32				fw_size;
++	u32				fw_addr;
++	/* What was written: a core that went silent may have lost its own. */
++	u32				event_map[48];
++	u32				prio_map[MAX_DMA_CHANNELS];
+ 	struct gen_pool			*iram_pool;
+ 	struct workqueue_struct		*terminate_wq;
+ };
+@@ -757,10 +764,7 @@
+ 	writel(BIT(channel), sdma->regs + SDMA_H_START);
+ }
+ 
+-/*
+- * sdma_run_channel0 - run a channel and wait till it's done
+- */
+-static int sdma_run_channel0(struct sdma_engine *sdma)
++static int sdma_run_channel0_once(struct sdma_engine *sdma)
+ {
+ 	int ret;
+ 	u32 reg;
+@@ -775,8 +779,89 @@
+ 	if ((reg & SDMA_H_CONFIG_CSM) == 0) {
+ 		reg |= SDMA_H_CONFIG_CSM;
+ 		writel_relaxed(reg, sdma->regs + SDMA_H_CONFIG);
++	}
++
++	return ret;
++}
++
++/*
++ * Reset a core that no longer answers and give it back its set-up. The channel
++ * contexts are lost: a stream that was running stops, and loads its context
++ * again at its next start. Called with channel_0_lock held.
++ */
++static int sdma_restart_core(struct sdma_engine *sdma)
++{
++	struct sdma_buffer_descriptor *bd0 = sdma->bd0;
++	struct sdma_buffer_descriptor job = *bd0;
++	u32 reg;
++	int i, ret, events = min_t(int, sdma->drvdata->num_events, 48);
++	unsigned long flags;
++
++	spin_lock_irqsave(&sdma->routing_lock, flags);
++	writel(~0U, sdma->regs + SDMA_H_STATSTOP);
++	writel(1, sdma->regs + SDMA_H_RESET);
++	ret = readl_relaxed_poll_timeout_atomic(sdma->regs + SDMA_H_RESET,
++						reg, !(reg & 1), 1, 1000);
++
++	writel_relaxed(0, sdma->regs + SDMA_H_C0PTR);
++	for (i = 0; i < events; i++)
++		writel_relaxed(sdma->event_map[i], sdma->regs + chnenbl_ofs(sdma, i));
++	for (i = 0; i < MAX_DMA_CHANNELS; i++)
++		writel_relaxed(sdma->prio_map[i], sdma->regs + SDMA_CHNPRI_0 + i * 4);
++	/*
++	 * Channel 0 needs the host only, every other one its event and the host.
++	 * Each start routes its own channel again (sdma_config_channel()).
++	 */
++	writel_relaxed(BIT(0), sdma->regs + SDMA_H_EVTOVR);
++	writel_relaxed(~0U, sdma->regs + SDMA_H_DSPOVR);
++	writel_relaxed(0, sdma->regs + SDMA_H_HOSTOVR);
++	spin_unlock_irqrestore(&sdma->routing_lock, flags);
++	if (ret)
++		return ret;
++
++	sdma->channel_control[0].current_bd_ptr = sdma->bd0_phys;
++	writel_relaxed(0x4050, sdma->regs + SDMA_CHN0ADDR);
++	writel_relaxed(sdma->clk_ratio ? SDMA_H_CONFIG_ACR : 0,
++		       sdma->regs + SDMA_H_CONFIG);
++	writel(sdma->context_phys -
++	       MAX_DMA_CHANNELS * sizeof(struct sdma_channel_control),
++	       sdma->regs + SDMA_H_C0PTR);
++
++	if (sdma->fw_size) {
++		bd0->mode.command = C0_SETPM;
++		bd0->mode.status = BD_DONE | BD_WRAP | BD_EXTD;
++		bd0->mode.count = sdma->fw_size / 2;
++		bd0->buffer_addr = sdma->fw_phys;
++		bd0->ext_buffer_addr = sdma->fw_addr;
++		ret = sdma_run_channel0_once(sdma);
+ 	}
++	*bd0 = job;
++	bd0->mode.status = BD_DONE | BD_WRAP | BD_EXTD;
++	return ret;
++}
+ 
++/*
++ * sdma_run_channel0 - run channel 0 and wait till it's done. On the SP-16 the
++ * core is restarted once when it does not answer: without it, no sound stream
++ * can start until the unit is switched off.
++ */
++static int sdma_run_channel0(struct sdma_engine *sdma)
++{
++	int ret = sdma_run_channel0_once(sdma);
++
++	if (!ret || !of_machine_is_compatible("pioneer,toraiz-sp16"))
++		return ret;
++
++	dev_warn_ratelimited(sdma->dev,
++			     "no answer (running %08x, psw %08x, config %08x): restarting the core\n",
++			     readl_relaxed(sdma->regs + SDMA_H_STATSTOP),
++			     readl_relaxed(sdma->regs + SDMA_H_PSW),
++			     readl_relaxed(sdma->regs + SDMA_H_CONFIG));
++	ret = sdma_restart_core(sdma);
++	if (!ret)
++		ret = sdma_run_channel0_once(sdma);
++	dev_warn_ratelimited(sdma->dev, "core restart: %s\n",
++			     ret ? "still no answer" : "it answers again");
+ 	return ret;
+ }
+ 
+@@ -789,13 +874,17 @@
+ 	int ret;
+ 	unsigned long flags;
+ 
+-	buf_virt = dma_alloc_coherent(sdma->dev, size, &buf_phys, GFP_KERNEL);
++	buf_virt = dmam_alloc_coherent(sdma->dev, size, &buf_phys, GFP_KERNEL);
+ 	if (!buf_virt)
+ 		return -ENOMEM;
+ 	memcpy(buf_virt, buf, size);
+ 
+ 	spin_lock_irqsave(&sdma->channel_0_lock, flags);
+ 
++	sdma->fw_phys = buf_phys;
++	sdma->fw_size = size;
++	sdma->fw_addr = address;
++
+ 	bd0->mode.command = C0_SETPM;
+ 	bd0->mode.status = BD_DONE | BD_WRAP | BD_EXTD;
+ 	bd0->mode.count = size / 2;
+@@ -806,8 +895,6 @@
+ 
+ 	spin_unlock_irqrestore(&sdma->channel_0_lock, flags);
+ 
+-	dma_free_coherent(sdma->dev, size, buf_virt, buf_phys);
+-
+ 	return ret;
+ }
+ 
+@@ -819,8 +906,9 @@
+ 	u32 chnenbl = chnenbl_ofs(sdma, event);
+ 
+ 	spin_lock_irqsave(&sdma->routing_lock, flags);
+-	val = readl_relaxed(sdma->regs + chnenbl);
++	val = sdma->event_map[event];
+ 	__set_bit(channel, &val);
++	sdma->event_map[event] = val;
+ 	writel(val, sdma->regs + chnenbl);
+ 
+ 	/* Set SDMA_DONEx_CONFIG is sw_done enabled */
+@@ -841,8 +929,9 @@
+ 	unsigned long flags, val;
+ 
+ 	spin_lock_irqsave(&sdma->routing_lock, flags);
+-	val = readl_relaxed(sdma->regs + chnenbl);
++	val = sdma->event_map[event];
+ 	__clear_bit(channel, &val);
++	sdma->event_map[event] = val;
+ 	writel(val, sdma->regs + chnenbl);
+ 	spin_unlock_irqrestore(&sdma->routing_lock, flags);
+ }
+@@ -1516,6 +1605,7 @@
+ 		return -EINVAL;
+ 	}
+ 
++	sdma->prio_map[channel] = priority;
+ 	writel_relaxed(priority, sdma->regs + SDMA_CHNPRI_0 + 4 * channel);
+ 
+ 	return 0;
