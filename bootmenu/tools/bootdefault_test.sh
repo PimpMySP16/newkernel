@@ -31,5 +31,11 @@ check "the same in the menu after a quit" 'is driftos || is sp16app612'
 check "its heartbeat runs" '[ -s "$W/run/b" ]'
 mv "$T" "$W/ro" && mkdir "$T" && cp -R "$W/ro/." "$T/" && echo none > "$T/bootmenu.default" && mkdir "$T/bootmenu.default.tmp"
 "$W/b" menu --folder "$T" --choice "$W/c" --always-menu --keys "down,down,push,down,push" > "$W/e" 2>&1 || true; check "cannot be written: it says so, the old choice stays" 'is none && grep -q "NOT SAVED" "$W/e"'
+# [loose] one file at the top of the stick (DriftOS 0.0.7)
+L=$W/l; mkdir -p "$L/apps/sp16app612" "$L/driftos-data" "$L/notes-data"; cp "$W/ro/apps/driftos/x" "$L/driftos"; cp "$W/ro/apps/sp16app612/"* "$L/apps/sp16app612/"; echo text > "$L/notes"; cp "$L/driftos" "$L/nodata"; printf 'default=none\n' > "$L/bootmenu.conf"
+"$W/b" list --folder "$L" > "$W/ls" 2>&1; check "DriftOS at the top of the stick is listed, nothing else" 'grep -q "^driftos@stick" "$W/ls" && ! grep -q "^notes\|^nodata" "$W/ls"'
+"$W/b" menu --folder "$L" --internal "$W/int" --choice "$W/c" --always-menu --keys "push" > "$W/e" 2>&1 || true
+check "it runs from there with its own data, and no INSTALL is offered" 'grep -q "E16_ID=.driftos" "$W/c" && grep -q "E16_DATA=.driftos-data" "$W/c" && grep -q "E16_PREFIX=.DRIFTOS_" "$W/c" && ! grep -q "driftos@stick: actions" "$W/e"'
+mkdir -p "$L/apps/driftos"; cp "$W/ro/apps/driftos/"* "$L/apps/driftos/"; "$W/b" list --folder "$L" > "$W/ls" 2>&1; check "the one in apps/ goes first" '[ "$(grep -c "^driftos@" "$W/ls")" = 1 ] && grep -q "apps/driftos" "$W/ls"'
 check "no memory errors" '! grep -rqs "Sanitizer\|runtime error" "$W/e"'
 echo "bootdefault_test: $P passed, $F failed"; [ $F = 0 ]
