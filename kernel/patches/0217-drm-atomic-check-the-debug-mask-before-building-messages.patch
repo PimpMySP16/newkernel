@@ -1,0 +1,104 @@
+Subject: drm/atomic: check the debug mask before building messages
+
+Skip work for disabled atomic debug messages on the page flip path.
+Use the same DRM category test as the logging helper. With dynamic
+debug, leave the decision to each original call site.
+
+---
+diff --git a/drivers/gpu/drm/drm_atomic.c b/drivers/gpu/drm/drm_atomic.c
+--- a/drivers/gpu/drm/drm_atomic.c
++++ b/drivers/gpu/drm/drm_atomic.c
+@@ -152,7 +152,8 @@
+ 	drm_dev_get(dev);
+ 	state->dev = dev;
+ 
+-	drm_dbg_atomic(dev, "Allocated atomic state %p\n", state);
++	if (__drm_debug_enabled(DRM_UT_ATOMIC))
++		drm_dbg_atomic(dev, "Allocated atomic state %p\n", state);
+ 
+ 	return 0;
+ fail:
+@@ -203,7 +204,8 @@
+ 	struct drm_mode_config *config = &dev->mode_config;
+ 	int i;
+ 
+-	drm_dbg_atomic(dev, "Clearing atomic state %p\n", state);
++	if (__drm_debug_enabled(DRM_UT_ATOMIC))
++		drm_dbg_atomic(dev, "Clearing atomic state %p\n", state);
+ 
+ 	for (i = 0; i < state->num_connector; i++) {
+ 		struct drm_connector *connector = state->connectors[i].ptr;
+@@ -314,7 +316,8 @@
+ 
+ 	drm_atomic_state_clear(state);
+ 
+-	drm_dbg_atomic(state->dev, "Freeing atomic state %p\n", state);
++	if (__drm_debug_enabled(DRM_UT_ATOMIC))
++		drm_dbg_atomic(state->dev, "Freeing atomic state %p\n", state);
+ 
+ 	if (config->funcs->atomic_state_free) {
+ 		config->funcs->atomic_state_free(state);
+@@ -372,8 +375,9 @@
+ 	state->crtcs[index].ptr = crtc;
+ 	crtc_state->state = state;
+ 
+-	drm_dbg_atomic(state->dev, "Added [CRTC:%d:%s] %p state to %p\n",
+-		       crtc->base.id, crtc->name, crtc_state, state);
++	if (__drm_debug_enabled(DRM_UT_ATOMIC))
++		drm_dbg_atomic(state->dev, "Added [CRTC:%d:%s] %p state to %p\n",
++			       crtc->base.id, crtc->name, crtc_state, state);
+ 
+ 	return crtc_state;
+ }
+@@ -557,8 +561,9 @@
+ 	state->planes[index].new_state = plane_state;
+ 	plane_state->state = state;
+ 
+-	drm_dbg_atomic(plane->dev, "Added [PLANE:%d:%s] %p state to %p\n",
+-		       plane->base.id, plane->name, plane_state, state);
++	if (__drm_debug_enabled(DRM_UT_ATOMIC))
++		drm_dbg_atomic(plane->dev, "Added [PLANE:%d:%s] %p state to %p\n",
++			       plane->base.id, plane->name, plane_state, state);
+ 
+ 	if (plane_state->crtc) {
+ 		struct drm_crtc_state *crtc_state;
+@@ -1408,7 +1413,8 @@
+ 	unsigned int affected_crtc = 0;
+ 	int i, ret = 0;
+ 
+-	drm_dbg_atomic(dev, "checking %p\n", state);
++	if (__drm_debug_enabled(DRM_UT_ATOMIC))
++		drm_dbg_atomic(dev, "checking %p\n", state);
+ 
+ 	for_each_new_crtc_in_state(state, crtc, new_crtc_state, i) {
+ 		if (new_crtc_state->enable)
+@@ -1516,7 +1522,8 @@
+ 	if (ret)
+ 		return ret;
+ 
+-	drm_dbg_atomic(state->dev, "committing %p\n", state);
++	if (__drm_debug_enabled(DRM_UT_ATOMIC))
++		drm_dbg_atomic(state->dev, "committing %p\n", state);
+ 
+ 	return config->funcs->atomic_commit(state->dev, state, false);
+ }
+@@ -1545,7 +1552,8 @@
+ 	if (ret)
+ 		return ret;
+ 
+-	drm_dbg_atomic(state->dev, "committing %p nonblocking\n", state);
++	if (__drm_debug_enabled(DRM_UT_ATOMIC))
++		drm_dbg_atomic(state->dev, "committing %p nonblocking\n", state);
+ 
+ 	return config->funcs->atomic_commit(state->dev, state, true);
+ }
+@@ -1757,7 +1765,8 @@
+ 		return;
+ 	}
+ 
+-	drm_dbg_atomic(state->dev, "checking %p\n", state);
++	if (__drm_debug_enabled(DRM_UT_ATOMIC))
++		drm_dbg_atomic(state->dev, "checking %p\n", state);
+ 
+ 	for_each_new_plane_in_state(state, plane, plane_state, i)
+ 		drm_atomic_plane_print_state(p, plane_state);

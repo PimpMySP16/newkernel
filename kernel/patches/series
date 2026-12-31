@@ -89,6 +89,9 @@
 0164-drm-imx-ipuv3-take-one-interrupt-per-picture.patch
 0165-drm-imx-ipuv3-don-t-report-a-new-picture-for-an-old-frame.patch
 0152-drm-imx-ipuv3-refuse-an-overlay-beside-the-screen.patch
+0207-drm-atomic-allocate-crtc-and-plane-arrays-together.patch
+0216-drm-avoid-repeated-vblank-lookups.patch
+0217-drm-atomic-check-the-debug-mask-before-building-messages.patch
 0120-drm-etnaviv-give-events-back-when-power-up-fails.patch
 0121-drm-etnaviv-cool-only-an-awake-gpu.patch
 0122-drm-etnaviv-hold-module-clocks-while-scaling.patch
@@ -113,6 +116,10 @@
 0138-writeback-let-other-threads-run-while-queueing.patch
 0136-fat-skip-other-names-without-converting-them.patch
 0137-fat-start-a-search-at-the-last-entry.patch
+0191-fat-reduce-work-when-looking-up-a-name.patch
+0234-fat-find-a-free-short-name-in-one-pass.patch
+0235-fat-step-over-used-entries-when-adding-one.patch
+0236-fat-step-directly-to-the-next-block-of-a-folder.patch
 0133-fs-shrink-caches-with-shorter-locks.patch
 
 # Address translation
@@ -129,6 +136,11 @@
 
 # Scheduler
 0104-sched-rest-the-fair-server-without-an-rt-limit.patch
+0225-sched-don-t-read-the-clock-before-a-remote-wakeup.patch
+0226-time-read-the-clock-once-when-a-timer-ends-a-sleep.patch
+0227-sched-pelt-skip-averages-that-real-time-load-does-not-use.patch
+0229-sched-read-the-clock-of-a-run-queue-without-its-wrappers.patch
+0198-sched-pelt-multiply-with-a-checked-reciprocal.patch
 
 # Memory
 0108-mm-keep-locked-pages-in-place-in-preemptible-kernels.patch
@@ -141,6 +153,8 @@
 0132-mm-change-and-move-32-pages-at-a-time.patch
 0139-mm-madvise-let-other-threads-run-while-freeing.patch
 0140-mm-unmap-changed-shared-pages-in-turns.patch
+0202-mm-skip-unchanged-counters-in-vmstat-folds.patch
+0214-mm-check-pending-vmstat-bytes-in-word-chunks.patch
 0144-hid-make-the-files-in-debugfs-optional.patch
 0147-arm-allow-32-byte-cache-lines-on-armv7.patch
 0148-arm-vfp-no-trap-when-registers-are-still-loaded.patch
@@ -153,11 +167,29 @@
 0160-spi-go-back-to-four-chip-selects-per-device.patch
 0161-net-fec-copy-packets-into-uncached-send-buffers.patch
 0166-alsa-rawmidi-copy-the-data-before-the-driver-can-see-it.patch
+0192-alsa-rawmidi-wake-draining-outputs-on-disconnect.patch
+0193-alsa-rawmidi-avoid-division-on-every-output-byte.patch
+0195-alsa-rawmidi-wrap-input-pointers-at-the-ring-boundary.patch
+0203-alsa-rawmidi-wake-drains-on-completion.patch
+0200-alsa-rawmidi-bound-output-peek-before-copying.patch
+0231-alsa-rawmidi-shorten-the-input-of-one-message.patch
+0196-alsa-rawmidi-skip-empty-input-wakeups.patch
+0205-alsa-rawmidi-copy-input-before-reusing-ring-slots.patch
 0167-alsa-serial-generic-send-the-last-bytes-before-close.patch
 0168-alsa-serial-generic-drop-bytes-that-no-program-listens-to.patch
 0169-serdev-serve-the-port-with-a-real-time-thread.patch
 0172-alsa-usb-send-midi-without-a-worker.patch
+0194-alsa-usb-batch-midi-output-on-active-cables.patch
+0201-alsa-usb-read-the-midi-packet-function-once-per-batch.patch
+0204-alsa-usb-classify-midi-data-before-system-status.patch
+0206-alsa-usb-submit-midi-under-the-endpoint-lock.patch
+0212-alsa-usb-encode-one-complete-channel-message.patch
+0197-alsa-usb-avoid-rearming-active-midi-inputs.patch
+0230-alsa-usb-deliver-the-midi-packets-of-a-transfer-together.patch
 0173-usb-gadget-s1r72v27-fix-races-when-other-cpus-send-or.patch
 0174-usb-gadget-s1r72v27-refill-the-fifo-before-giving-a.patch
 0180-usb-gadget-s1r72v27-leave-an-endpoint-alone-that-was-switched-off.patch
+0219-usb-gadget-s1r72v27-reduce-cpu-work-on-in-writes.patch
+0221-usb-gadget-s1r72v27-reuse-out-fifo-address.patch
+0222-usb-gadget-s1r72v27-reduce-in-tail-work.patch
 0185-usb-gadget-s1r72v27-check-bus-events-during-continuous-traffic.patch

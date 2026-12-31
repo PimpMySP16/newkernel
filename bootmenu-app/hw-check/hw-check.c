@@ -917,10 +917,10 @@ static void check_midi(const char *path)
 
 /* ---- tests to run -------------------------------------------------------- */
 
-/* run.sh does the last three, and asks for them with the same names. */
+/* run.sh does the last four, and asks for them with the same names. */
 static const char *const tests[] = {
 	"lamps", "screen", "controls", "strip", "audio", "stability", "midi",
-	"stick", "network", "usb-b",
+	"stick", "internal", "network", "usb-b",
 };
 static unsigned int chosen;
 

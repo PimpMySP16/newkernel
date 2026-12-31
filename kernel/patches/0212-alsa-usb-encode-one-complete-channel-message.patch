@@ -1,0 +1,31 @@
+Subject: ALSA: usb: encode a complete channel message in one step
+
+For a three-byte batch with a fresh two-parameter status and both
+data bytes, call the endpoint packet writer directly. Leave the
+same running status and first parameter as the byte parser. Keep
+interleaved real-time data, system messages, program change,
+channel pressure and partial writes on the byte path.
+
+---
+--- a/sound/usb/midi.c
++++ b/sound/usb/midi.c
+@@ -714,6 +714,19 @@
+ 		}
+ 		/* The packet format is fixed for this endpoint. */
+ 		output_packet = ep->umidi->usb_protocol_ops->output_packet;
++
++		/* A complete two-data-byte channel message establishes
++		 * running status, regardless of the previous parser state.
++		 */
++		if (count == 3 && buf[0] >= 0x80 && buf[0] < 0xf0 &&
++		    (buf[0] & 0xe0) != 0xc0 && !((buf[1] | buf[2]) & 0x80)) {
++			port->data[0] = buf[0];
++			port->data[1] = buf[1];
++			port->state = STATE_2PARAM_1;
++			output_packet(urb, port->cable | (buf[0] >> 4),
++				      buf[0], buf[1], buf[2]);
++			continue;
++		}
+ 		for (i = 0; i < count; ++i)
+ 			snd_usbmidi_transmit_byte(port, buf[i], urb, output_packet);
+ 	}

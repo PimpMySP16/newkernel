@@ -1,0 +1,236 @@
+Subject: ALSA: rawmidi: copy input before reusing ring slots
+
+A read gives the slots of the ring back before it copies them to the
+program. Input that arrives during the copy can overwrite them, and the
+program gets the wrong bytes.
+
+Copy first. Up to 256 bytes go straight to the program under the lock, so
+that a short read takes it once. More bytes, or a missing page, are copied
+without the lock, and a counter shows whether another reader took them. A
+read that fails no longer loses the input. An ordinary wakeup takes the
+reader off the queue.
+
+---
+--- a/include/sound/rawmidi.h
++++ b/include/sound/rawmidi.h
+@@ -68,6 +68,7 @@
+ 	size_t xruns;		/* over/underruns counter */
+ 	size_t align;		/* alignment (0 = byte stream, 3 = UMP) */
+ 	int buffer_ref;		/* buffer reference count */
++	unsigned int taken;	/* changes when input is read or discarded */
+ 	/* misc */
+ 	wait_queue_head_t sleep;
+ 	/* event handler (new bytes, input only) */
+--- a/sound/core/rawmidi.c
++++ b/sound/core/rawmidi.c
+@@ -228,6 +228,7 @@
+ 	runtime->drain = 0;
+ 	runtime->appl_ptr = runtime->hw_ptr = 0;
+ 	runtime->avail = is_input ? 0 : runtime->buffer_size;
++	runtime->taken++;
+ }
+ 
+ static void reset_runtime_ptrs(struct snd_rawmidi_substream *substream,
+@@ -1320,112 +1321,121 @@
+ }
+ EXPORT_SYMBOL(snd_rawmidi_receive);
+ 
+-static long snd_rawmidi_kernel_read1(struct snd_rawmidi_substream *substream,
+-				     unsigned char __user *userbuf,
+-				     unsigned char *kernelbuf, long count)
++/* The input that lies in one piece, at most count bytes. Called with the lock. */
++static size_t snd_rawmidi_input_piece(struct snd_rawmidi_runtime *runtime, size_t count)
+ {
+-	unsigned long flags;
+-	long result = 0, count1;
+-	struct snd_rawmidi_runtime *runtime = substream->runtime;
+-	unsigned long appl_ptr;
+-	int err = 0;
+-
+-	spin_lock_irqsave(&substream->lock, flags);
+-	snd_rawmidi_buffer_ref(runtime);
+-	while (count > 0 && runtime->avail) {
+-		count1 = runtime->buffer_size - runtime->appl_ptr;
+-		if (count1 > count)
+-			count1 = count;
+-		if (count1 > (int)runtime->avail)
+-			count1 = runtime->avail;
++	return min3(count, runtime->avail, runtime->buffer_size - runtime->appl_ptr);
++}
+ 
+-		/* update runtime->appl_ptr before unlocking for userbuf */
+-		appl_ptr = runtime->appl_ptr;
+-		runtime->appl_ptr += count1;
+-		if (runtime->appl_ptr == runtime->buffer_size)
+-			runtime->appl_ptr = 0;
+-		runtime->avail -= count1;
++static void snd_rawmidi_input_done(struct snd_rawmidi_runtime *runtime, size_t count)
++{
++	size_t pos = runtime->appl_ptr + count;
+ 
+-		if (kernelbuf)
+-			memcpy(kernelbuf + result, runtime->buffer + appl_ptr, count1);
+-		if (userbuf) {
+-			spin_unlock_irqrestore(&substream->lock, flags);
+-			if (copy_to_user(userbuf + result,
+-					 runtime->buffer + appl_ptr, count1))
+-				err = -EFAULT;
+-			spin_lock_irqsave(&substream->lock, flags);
+-			if (err)
+-				goto out;
+-		}
+-		result += count1;
+-		count -= count1;
+-	}
+- out:
+-	snd_rawmidi_buffer_unref(runtime);
+-	spin_unlock_irqrestore(&substream->lock, flags);
+-	return result > 0 ? result : err;
++	runtime->appl_ptr = pos == runtime->buffer_size ? 0 : pos;
++	runtime->avail -= count;
++	runtime->taken++;
+ }
+ 
+ long snd_rawmidi_kernel_read(struct snd_rawmidi_substream *substream,
+ 			     unsigned char *buf, long count)
+ {
++	struct snd_rawmidi_runtime *runtime;
++	long result = 0;
++
+ 	snd_rawmidi_input_trigger(substream, 1);
+-	return snd_rawmidi_kernel_read1(substream, NULL/*userbuf*/, buf, count);
++	guard(spinlock_irqsave)(&substream->lock);
++	runtime = substream->runtime;
++	while (count > 0 && runtime->avail) {
++		size_t n = snd_rawmidi_input_piece(runtime, count);
++
++		if (buf)
++			memcpy(buf + result, runtime->buffer + runtime->appl_ptr, n);
++		snd_rawmidi_input_done(runtime, n);
++		result += n;
++		count -= n;
++	}
++	return result;
+ }
+ EXPORT_SYMBOL(snd_rawmidi_kernel_read);
+ 
++/* Up to so many bytes are copied to the program with interrupts off. */
++#define SNDRV_RAWMIDI_READ_LOCKED	256
++
+ static ssize_t snd_rawmidi_read(struct file *file, char __user *buf, size_t count,
+ 				loff_t *offset)
+ {
+-	long result;
+-	int count1;
+-	struct snd_rawmidi_file *rfile;
+-	struct snd_rawmidi_substream *substream;
++	struct snd_rawmidi_file *rfile = file->private_data;
++	struct snd_rawmidi_substream *substream = rfile->input;
+ 	struct snd_rawmidi_runtime *runtime;
++	ssize_t result = 0;
+ 
+-	rfile = file->private_data;
+-	substream = rfile->input;
+-	if (substream == NULL)
++	if (!substream)
+ 		return -EIO;
+ 	runtime = substream->runtime;
+ 	snd_rawmidi_input_trigger(substream, 1);
+-	result = 0;
+-	while (count > 0) {
+-		spin_lock_irq(&substream->lock);
+-		while (!__snd_rawmidi_ready(runtime)) {
+-			wait_queue_entry_t wait;
++	if (!count)
++		return 0;
+ 
+-			if ((file->f_flags & O_NONBLOCK) != 0 || result > 0) {
+-				spin_unlock_irq(&substream->lock);
+-				return result > 0 ? result : -EAGAIN;
+-			}
+-			init_waitqueue_entry(&wait, current);
+-			add_wait_queue(&runtime->sleep, &wait);
+-			set_current_state(TASK_INTERRUPTIBLE);
++	spin_lock_irq(&substream->lock);
++again:
++	while (!__snd_rawmidi_ready(runtime)) {
++		DEFINE_WAIT(wait);
++
++		if (file->f_flags & O_NONBLOCK) {
+ 			spin_unlock_irq(&substream->lock);
+-			schedule();
+-			remove_wait_queue(&runtime->sleep, &wait);
+-			if (rfile->rmidi->card->shutdown)
+-				return -ENODEV;
+-			if (signal_pending(current))
+-				return result > 0 ? result : -ERESTARTSYS;
+-			spin_lock_irq(&substream->lock);
+-			if (!runtime->avail) {
+-				spin_unlock_irq(&substream->lock);
+-				return result > 0 ? result : -EIO;
+-			}
++			return -EAGAIN;
+ 		}
++		prepare_to_wait(&runtime->sleep, &wait, TASK_INTERRUPTIBLE);
+ 		spin_unlock_irq(&substream->lock);
+-		count1 = snd_rawmidi_kernel_read1(substream,
+-						  (unsigned char __user *)buf,
+-						  NULL/*kernelbuf*/,
+-						  count);
+-		if (count1 < 0)
+-			return result > 0 ? result : count1;
+-		result += count1;
+-		buf += count1;
+-		count -= count1;
++		schedule();
++		finish_wait(&runtime->sleep, &wait);
++		if (rfile->rmidi->card->shutdown)
++			return -ENODEV;
++		if (signal_pending(current))
++			return -ERESTARTSYS;
++		spin_lock_irq(&substream->lock);
++		if (!runtime->avail) {
++			spin_unlock_irq(&substream->lock);
++			return -EIO;
++		}
+ 	}
++
++	/*
++	 * New input may overwrite these bytes as soon as they are given back,
++	 * so copy them first. A short piece stays under the lock. That can't
++	 * wait for a missing page and would keep interrupts off for too long
++	 * with a large one, so do these without the lock.
++	 */
++	while (count && runtime->avail) {
++		size_t n = snd_rawmidi_input_piece(runtime, count);
++		unsigned char *from = runtime->buffer + runtime->appl_ptr;
++
++		if (n > SNDRV_RAWMIDI_READ_LOCKED || copy_to_user_nofault(buf + result, from, n)) {
++			unsigned int taken = runtime->taken;
++			bool fault;
++
++			snd_rawmidi_buffer_ref(runtime);
++			spin_unlock_irq(&substream->lock);
++			fault = copy_to_user(buf + result, from, n);
++			spin_lock_irq(&substream->lock);
++			snd_rawmidi_buffer_unref(runtime);
++			if (fault) {
++				if (!result)
++					result = -EFAULT;
++				break;
++			}
++			/* Another reader was faster, so this input isn't ours. */
++			if (runtime->taken != taken) {
++				if (!result)
++					goto again;
++				continue;
++			}
++		}
++		snd_rawmidi_input_done(runtime, n);
++		result += n;
++		count -= n;
++	}
++	spin_unlock_irq(&substream->lock);
+ 	return result;
+ }
+ 

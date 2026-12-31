@@ -1,0 +1,256 @@
+Subject: fat: find a free short name in one pass
+
+A new file with a long name also gets a short one. The kernel tried DRUMLO~1
+to DRUMLO~9, and then names such as DR1A2B~1 with a number from the clock. For
+each try it read the folder from the start, so creating a file in a folder with
+thousands of files could take ten passes.
+
+Read the folder once, and note which of the nine digits and of the next 32
+numbers are taken. Then take the first free one. This is the same name as
+before. If all are taken, continue with the next 32 numbers.
+
+There was always at least one full pass, for the name that is free. So this
+never reads more of the folder than before.
+
+Look at the entries of a block directly, and compare the names as three words.
+Do the same in the search for a single short name.
+
+---
+--- a/fs/fat/dir.c
++++ b/fs/fat/dir.c
+@@ -1073,8 +1073,61 @@
+ 			return 0;
+ 	}
+ 	return -ENOENT;
++}
++
++/*
++ * Call MATCH for the next entries until it returns true. Within a block, step
++ * from one entry to the next directly.
++ */
++static __always_inline int fat_find_entry(struct inode *dir, loff_t *pos,
++		struct buffer_head **bh, struct msdos_dir_entry **de,
++		bool (*match)(const struct msdos_dir_entry *de, void *arg),
++		void *arg)
++{
++	while (fat_get_entry_eod(dir, pos, bh, de) >= 0) {
++		struct msdos_dir_entry *d = *de, *last;
++		bool found;
++
++		last = (struct msdos_dir_entry *)((*bh)->b_data +
++						  dir->i_sb->s_blocksize) - 1;
++		/* A zeroed entry ends the directory. */
++		while (!(found = match(d, arg)) && d != last && d[1].name[0])
++			d++;
++		*pos += (d - *de) * sizeof(*d);
++		*de = d;
++		if (found)
++			return 0;
++	}
++	return -ENOENT;
++}
++
++/* A short name to compare as three words. The bytes in ANY can be different. */
++struct fat_short_name {
++	u32 name[3], mask[3];
++};
++
++static void fat_set_short_name(struct fat_short_name *n,
++			       const unsigned char *name, int any, int any_len)
++{
++	memset(n, 0, sizeof(*n));
++	memset(n->mask, 0xff, MSDOS_NAME);
++	memset((u8 *)n->mask + any, 0, any_len);
++	memcpy(n->name, name, MSDOS_NAME);
++	memset((u8 *)n->name + any, 0, any_len);
+ }
+ 
++/* NAME is not free, so there is no need to check that. */
++static inline bool fat_is_short_name(const struct msdos_dir_entry *de,
++				     const struct fat_short_name *n)
++{
++	const u32 *name = (const u32 *)de->name;
++
++	return (name[0] & n->mask[0]) == n->name[0] &&
++	       (name[1] & n->mask[1]) == n->name[1] &&
++	       (name[2] & n->mask[2]) == n->name[2] &&
++	       !(de->attr & ATTR_VOLUME);
++}
++
+ /*
+  * The ".." entry can not provide the "struct fat_slot_info" information
+  * for inode, nor a usable i_pos. So, this function provides some information
+@@ -1141,6 +1194,11 @@
+ 	return count;
+ }
+ 
++static inline bool fat_match_name(const struct msdos_dir_entry *de, void *arg)
++{
++	return fat_is_short_name(de, arg);
++}
++
+ /*
+  * Scans a directory for a given file (name points to its formatted name).
+  * Returns an error code or zero.
+@@ -1149,21 +1207,72 @@
+ 	     struct fat_slot_info *sinfo)
+ {
+ 	struct super_block *sb = dir->i_sb;
++	struct fat_short_name n;
+ 
++	fat_set_short_name(&n, name, 0, 0);
+ 	sinfo->slot_off = 0;
+ 	sinfo->bh = NULL;
+-	while (fat_get_short_entry(dir, &sinfo->slot_off, &sinfo->bh,
+-				   &sinfo->de) >= 0) {
+-		if (!strncmp(sinfo->de->name, name, MSDOS_NAME)) {
+-			sinfo->slot_off -= sizeof(*sinfo->de);
+-			sinfo->nr_slots = 1;
+-			sinfo->i_pos = fat_make_i_pos(sb, sinfo->bh, sinfo->de);
+-			return 0;
+-		}
+-	}
+-	return -ENOENT;
++	if (fat_find_entry(dir, &sinfo->slot_off, &sinfo->bh, &sinfo->de,
++			   fat_match_name, &n) < 0)
++		return -ENOENT;
++	sinfo->slot_off -= sizeof(*sinfo->de);
++	sinfo->nr_slots = 1;
++	sinfo->i_pos = fat_make_i_pos(sb, sinfo->bh, sinfo->de);
++	return 0;
+ }
+ EXPORT_SYMBOL_GPL(fat_scan);
++
++struct fat_alias_scan {
++	struct fat_short_name tail, hash;
++	struct fat_aliases *a;
++};
++
++/* Note which alias this is, if any, and go on. */
++static inline bool fat_match_alias(const struct msdos_dir_entry *de, void *arg)
++{
++	struct fat_alias_scan *s = arg;
++	struct fat_aliases *a = s->a;
++	unsigned int c, i, num = 0;
++
++	if (fat_is_short_name(de, &s->tail)) {
++		c = de->name[a->tail_pos] - '0';
++		if (c < 10)
++			a->tails |= 1 << c;
++	}
++	if (!fat_is_short_name(de, &s->hash))
++		return false;
++
++	for (i = 0; i < 4; i++) {
++		c = de->name[a->hash_pos + i];
++		if (c - '0' < 10)
++			c -= '0';
++		else if (c - 'A' < 6)
++			c -= 'A' - 10;
++		else
++			return false;
++		num = num << 4 | c;
++	}
++	num = (a->first - num) & 0xffff;
++	if (num < 32 * FAT_HASH_STEP && num % FAT_HASH_STEP == 0)
++		a->hashes |= 1U << num / FAT_HASH_STEP;
++	return false;
++}
++
++/* Find out in one pass which of the short names in A exist. */
++void fat_scan_aliases(struct inode *dir, struct fat_aliases *a)
++{
++	struct fat_alias_scan s = { .a = a };
++	struct buffer_head *bh = NULL;
++	struct msdos_dir_entry *de;
++	loff_t pos = 0;
++
++	fat_set_short_name(&s.tail, a->tail, a->tail_pos, 1);
++	fat_set_short_name(&s.hash, a->hash, a->hash_pos, 4);
++	a->tails = 1;	/* There is no digit 0. */
++	a->hashes = 0;
++	fat_find_entry(dir, &pos, &bh, &de, fat_match_alias, &s);
++}
++EXPORT_SYMBOL_GPL(fat_scan_aliases);
+ 
+ /*
+  * Scans a directory for a given logstart.
+--- a/fs/fat/fat.h
++++ b/fs/fat/fat.h
+@@ -334,6 +334,19 @@
+ extern int fat_subdirs(struct inode *dir);
+ extern int fat_scan(struct inode *dir, const unsigned char *name,
+ 		    struct fat_slot_info *sinfo);
++/*
++ * The short names to try for a new file. TAIL gets a digit from 1 to 9 at
++ * TAIL_POS. HASH gets four hex digits at HASH_POS: FIRST, or up to 31 times
++ * FAT_HASH_STEP less. TAILS has a bit for each digit that is taken, and HASHES
++ * one for each step.
++ */
++#define FAT_HASH_STEP	11
++struct fat_aliases {
++	unsigned char tail[MSDOS_NAME], hash[MSDOS_NAME];
++	int tail_pos, hash_pos;
++	unsigned int first, tails, hashes;
++};
++extern void fat_scan_aliases(struct inode *dir, struct fat_aliases *a);
+ extern int fat_scan_logstart(struct inode *dir, int i_logstart,
+ 			     struct fat_slot_info *sinfo);
+ extern int fat_get_dotdot_entry(struct inode *dir, struct buffer_head **bh,
+--- a/fs/fat/namei_vfat.c
++++ b/fs/fat/namei_vfat.c
+@@ -336,6 +336,7 @@
+ 	int sz = 0, extlen, baselen, i, numtail_baselen, numtail2_baselen;
+ 	int is_shortname;
+ 	struct shortname_info base_info, ext_info;
++	struct fat_aliases aliases;
+ 
+ 	is_shortname = 1;
+ 	INIT_SHORTNAME_INFO(&base_info);
+@@ -482,13 +483,10 @@
+ 		name_res[7] = ' ';
+ 	}
+ 	name_res[baselen] = '~';
+-	for (i = 1; i < 10; i++) {
+-		name_res[baselen + 1] = i + '0';
+-		if (vfat_find_form(dir, name_res) < 0)
+-			return 0;
+-	}
++	aliases.tail_pos = baselen + 1;
++	memcpy(aliases.tail, name_res, MSDOS_NAME);
+ 
+-	i = jiffies;
++	aliases.first = jiffies;
+ 	sz = (jiffies >> 16) & 0x7;
+ 	if (baselen > 2) {
+ 		baselen = numtail2_baselen;
+@@ -496,12 +494,24 @@
+ 	}
+ 	name_res[baselen + 4] = '~';
+ 	name_res[baselen + 5] = '1' + sz;
+-	while (1) {
+-		snprintf(buf, sizeof(buf), "%04X", i & 0xffff);
+-		memcpy(&name_res[baselen], buf, 4);
+-		if (vfat_find_form(dir, name_res) < 0)
++	aliases.hash_pos = baselen;
++	memcpy(aliases.hash, name_res, MSDOS_NAME);
++
++	while (1) {
++		/* This looks for all of them at once. */
++		fat_scan_aliases(dir, &aliases);
++		if (aliases.tails != 0x3ff) {
++			memcpy(name_res, aliases.tail, MSDOS_NAME);
++			name_res[aliases.tail_pos] = '0' + ffz(aliases.tails);
+ 			break;
+-		i -= 11;
++		}
++		if (aliases.hashes != ~0U) {
++			i = aliases.first - ffz(aliases.hashes) * FAT_HASH_STEP;
++			snprintf(buf, sizeof(buf), "%04X", i & 0xffff);
++			memcpy(&name_res[baselen], buf, 4);
++			break;
++		}
++		aliases.first -= 32 * FAT_HASH_STEP;
+ 	}
+ 	return 0;
+ }

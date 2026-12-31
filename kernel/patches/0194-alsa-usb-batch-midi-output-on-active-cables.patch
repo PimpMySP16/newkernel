@@ -1,0 +1,183 @@
+Subject: ALSA: usb: batch MIDI output on active cables
+
+USB MIDI builds transfers with interrupts disabled. Reading one byte at
+a time takes the RawMIDI lock and acknowledges data for each byte. Even
+an empty endpoint scans sixteen cables after each completed transfer.
+
+Keep the active flags in a single mask under the existing endpoint lock.
+Visit the lowest active cable first, as before. Each input byte can
+produce at most one four-byte event, including real-time messages inside
+SysEx. Limit each read to that many free event slots and at most 16 bytes.
+Send what is available immediately, keeping the existing parser and its
+state between calls. Other protocols keep their existing packet formats.
+
+---
+--- a/sound/usb/midi.c
++++ b/sound/usb/midi.c
+@@ -124,6 +124,7 @@
+ 		struct snd_usb_midi_out_endpoint *ep;
+ 	} urbs[OUTPUT_URBS];
+ 	unsigned int active_urbs;
++	unsigned int active_ports;	/* protected by buffer_lock */
+ 	unsigned int drain_urbs;
+ 	int max_transfer;		/* size of urb buffer */
+ 	unsigned int next_urb;
+@@ -132,7 +133,6 @@
+ 	struct usbmidi_out_port {
+ 		struct snd_usb_midi_out_endpoint *ep;
+ 		struct snd_rawmidi_substream *substream;
+-		int active;
+ 		uint8_t cable;		/* cable number << 4 */
+ 		uint8_t state;
+ #define STATE_UNKNOWN	0
+@@ -698,21 +698,25 @@
+ static void snd_usbmidi_standard_output(struct snd_usb_midi_out_endpoint *ep,
+ 					struct urb *urb)
+ {
+-	int p;
+-
+ 	/* FIXME: lower-numbered ports can starve higher-numbered ports */
+-	for (p = 0; p < 0x10; ++p) {
++	while (ep->active_ports &&
++	       urb->transfer_buffer_length + 3 < ep->max_transfer) {
++		unsigned int p = __builtin_ctz(ep->active_ports);
+ 		struct usbmidi_out_port *port = &ep->ports[p];
+-		if (!port->active)
++		uint8_t buf[16];
++		int room, count, i;
++
++		/* One real-time byte can fill a four-byte USB MIDI packet. */
++		room = (ep->max_transfer - urb->transfer_buffer_length) / 4;
++		if (room > (int)sizeof(buf))
++			room = sizeof(buf);
++		count = snd_rawmidi_transmit(port->substream, buf, room);
++		if (count <= 0) {
++			ep->active_ports &= ~(1U << p);
+ 			continue;
+-		while (urb->transfer_buffer_length + 3 < ep->max_transfer) {
+-			uint8_t b;
+-			if (snd_rawmidi_transmit(port->substream, &b, 1) != 1) {
+-				port->active = 0;
+-				break;
+-			}
+-			snd_usbmidi_transmit_byte(port, b, urb);
+-		}
++		}
++		for (i = 0; i < count; ++i)
++			snd_usbmidi_transmit_byte(port, buf[i], urb);
+ 	}
+ }
+ 
+@@ -787,7 +791,7 @@
+ 	uint8_t tmp[MAX_AKAI_SYSEX_LEN];
+ 	struct snd_rawmidi_substream *substream = ep->ports[0].substream;
+ 
+-	if (!ep->ports[0].active)
++	if (!(ep->active_ports & 1))
+ 		return;
+ 
+ 	msg = urb->transfer_buffer + urb->transfer_buffer_length;
+@@ -800,7 +804,7 @@
+ 		count = snd_rawmidi_transmit_peek(substream,
+ 						  tmp, MAX_AKAI_SYSEX_LEN);
+ 		if (!count) {
+-			ep->ports[0].active = 0;
++			ep->active_ports &= ~1U;
+ 			return;
+ 		}
+ 		/* try to skip non-SysEx data */
+@@ -835,7 +839,7 @@
+ 		}
+ 		/* less than 9 bytes and no end byte - wait for more */
+ 		if (count < MAX_AKAI_SYSEX_LEN) {
+-			ep->ports[0].active = 0;
++			ep->active_ports &= ~1U;
+ 			return;
+ 		}
+ 		/* 9 bytes and no end marker in sight - malformed, skip it */
+@@ -868,7 +872,7 @@
+ 	uint8_t *transfer_buffer;
+ 	int count;
+ 
+-	if (!ep->ports[0].active)
++	if (!(ep->active_ports & 1))
+ 		return;
+ 	if (ep->max_transfer < 3)
+ 		return;
+@@ -877,7 +881,7 @@
+ 				     &transfer_buffer[2],
+ 				     ep->max_transfer - 2);
+ 	if (count < 1) {
+-		ep->ports[0].active = 0;
++		ep->active_ports &= ~1U;
+ 		return;
+ 	}
+ 	transfer_buffer[0] = 0;
+@@ -905,13 +909,13 @@
+ {
+ 	int count;
+ 
+-	if (!ep->ports[0].active)
++	if (!(ep->active_ports & 1))
+ 		return;
+ 	count = snd_rawmidi_transmit(ep->ports[0].substream,
+ 				     urb->transfer_buffer,
+ 				     ep->max_transfer);
+ 	if (count < 1) {
+-		ep->ports[0].active = 0;
++		ep->active_ports &= ~1U;
+ 		return;
+ 	}
+ 	urb->transfer_buffer_length = count;
+@@ -955,7 +959,7 @@
+ {
+ 	int count;
+ 
+-	if (!ep->ports[0].active)
++	if (!(ep->active_ports & 1))
+ 		return;
+ 	switch (snd_usb_get_speed(ep->umidi->dev)) {
+ 	case USB_SPEED_HIGH:
+@@ -972,7 +976,7 @@
+ 				     urb->transfer_buffer,
+ 				     count);
+ 	if (count < 1) {
+-		ep->ports[0].active = 0;
++		ep->active_ports &= ~1U;
+ 		return;
+ 	}
+ 
+@@ -1079,10 +1083,10 @@
+ 		int portnum = (port0 + i) & 15;
+ 		struct usbmidi_out_port *port = &ep->ports[portnum];
+ 
+-		if (!port->active)
++		if (!(ep->active_ports & (1U << portnum)))
+ 			continue;
+ 		if (snd_rawmidi_transmit_peek(port->substream, buf, 1) != 1) {
+-			port->active = 0;
++			ep->active_ports &= ~(1U << portnum);
+ 			continue;
+ 		}
+ 
+@@ -1225,7 +1229,10 @@
+ 	 * The lock keeps it from clearing it for bytes that came since.
+ 	 */
+ 	spin_lock_irqsave(&ep->buffer_lock, flags);
+-	port->active = up;
++	if (up)
++		ep->active_ports |= 1U << (port->cable >> 4);
++	else
++		ep->active_ports &= ~(1U << (port->cable >> 4));
+ 	spin_unlock_irqrestore(&ep->buffer_lock, flags);
+ 	if (up) {
+ 		if (ep->umidi->disconnected) {
+@@ -1267,7 +1274,7 @@
+ 		} while (drain_urbs && timeout);
+ 		finish_wait(&ep->drain_wait, &wait);
+ 	}
+-	port->active = 0;
++	ep->active_ports &= ~(1U << (port->cable >> 4));
+ 	spin_unlock_irq(&ep->buffer_lock);
+ }
+ 

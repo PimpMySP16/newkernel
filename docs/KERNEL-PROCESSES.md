@@ -12,6 +12,8 @@ clean_room_policy: "INV-FW-03"
 
 # Kernel Processes (`newkernel` inner workings)
 
+See the [SP-16 latency map](LATENCY-MAP.md) for shared resources, service deadlines and paired measurements.
+
 > **Scope:** BOOT-CONTRACT v0.2 (MIT; menu+contract MIT, `kexec_ram.ko` GPL-2.0 — contract §9.8)
 > expanded step-by-step against this repository's merged tree, so the boot/switch
 > **processes** can be read without the surrounding review history. Companion documents:

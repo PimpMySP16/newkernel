@@ -1,0 +1,45 @@
+Subject: ALSA: rawmidi: shorten the input of one message
+
+Return early if the reader asked for no time stamps, copy a three-byte
+message without calling memcpy(), and write the position for a single
+byte once. Only the number of instructions changes.
+
+---
+--- a/sound/core/rawmidi.c
++++ b/sound/core/rawmidi.c
+@@ -1200,6 +1200,9 @@
+ {
+ 	struct timespec64 ts64 = {0, 0};
+ 
++	if (likely(substream->clock_type == SNDRV_RAWMIDI_MODE_CLOCK_NONE))
++		return ts64;
++
+ 	switch (substream->clock_type) {
+ 	case SNDRV_RAWMIDI_MODE_CLOCK_MONOTONIC_RAW:
+ 		ktime_get_raw_ts64(&ts64);
+@@ -1250,9 +1253,10 @@
+ 	} else if (count == 1) {	/* special case, faster code */
+ 		substream->bytes++;
+ 		if (runtime->avail < runtime->buffer_size) {
+-			runtime->buffer[runtime->hw_ptr++] = buffer[0];
+-			if (runtime->hw_ptr == runtime->buffer_size)
+-				runtime->hw_ptr = 0;
++			size_t pos = runtime->hw_ptr;
++
++			runtime->buffer[pos++] = buffer[0];
++			runtime->hw_ptr = pos == runtime->buffer_size ? 0 : pos;
+ 			runtime->avail++;
+ 			result++;
+ 		} else {
+@@ -1268,7 +1272,10 @@
+ 		count1 = get_aligned_size(runtime, count1);
+ 		if (!count1)
+ 			return result;
+-		memcpy(runtime->buffer + runtime->hw_ptr, buffer, count1);
++		if (count1 == 3)	/* most channel messages */
++			memcpy(runtime->buffer + runtime->hw_ptr, buffer, 3);
++		else
++			memcpy(runtime->buffer + runtime->hw_ptr, buffer, count1);
+ 		runtime->hw_ptr += count1;
+ 		if (runtime->hw_ptr == runtime->buffer_size)
+ 			runtime->hw_ptr = 0;
