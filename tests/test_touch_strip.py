@@ -1,8 +1,8 @@
 """The touch strip reader (userspace/touch-strip), compiled for the host.
 
 touch-strip.c runs it against a model of the AD7147, of its INT line and of spidev, in virtual time: the arithmetic against
-answers of stock's published code, a sleep until each scan, and lost signals, late reads, a chip that stops and the
-calibration rule. Nothing here says how the real chip and line behave.
+answers of stock's published code, a sleep until each scan, and lost signals, late reads, a chip that stops, the
+calibration rule and the values without a finger. Nothing here says how the real chip and line behave.
 """
 import shutil
 import subprocess
@@ -46,6 +46,9 @@ class TouchStrip(unittest.TestCase):
 
     def test_calibration_rule(self):
         self.case("calibration")
+
+    def test_no_report_waits_for_the_idle_values(self):
+        self.case("idle")
 
     def test_timeout_and_timed_reading(self):
         self.case("timeout")

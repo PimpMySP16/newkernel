@@ -18,19 +18,32 @@ static int by_size(const void *a, const void *b)
 	return (x > y) - (x < y);
 }
 
-/* The end of the last scan, for a reader that does not wait for the signal. 0: not known */
-static int64_t last_signal(int line)
+/*
+ * The end of the last scan before a look at the chip, for a reader that does not wait for the signal. 0: not known.
+ * The next scan can end while the pads are still being read. Its signal is kept for the next look.
+ */
+static int64_t last_signal(int line, int64_t look)
 {
+	static int64_t next;
 	struct gpio_v2_line_event events[16];
 	struct pollfd p = { .fd = line, .events = POLLIN };
 	int64_t end = 0;
 
+	if (next && next <= look) {
+		end = next;
+		next = 0;
+	}
 	while (line >= 0 && poll(&p, 1, 0) > 0) {
-		int n = read(line, events, sizeof(events));
+		int i, n = read(line, events, sizeof(events));
 
 		if (n < (int)sizeof(events[0]))
 			break;
-		end = events[n / sizeof(events[0]) - 1].timestamp_ns;
+		for (i = 0; i < n / (int)sizeof(events[0]); i++) {
+			if ((int64_t)events[i].timestamp_ns <= look)
+				end = events[i].timestamp_ns;
+			else
+				next = events[i].timestamp_ns;
+		}
 	}
 	return end;
 }
@@ -50,7 +63,7 @@ static int latch(struct touch_strip *s, int64_t until)
 		int err;
 
 		poll(&p, 1, 10);
-		last_signal(s->signal);
+		last_signal(s->signal, now());
 		err = read_registers(s, twice, v, 3);
 		if (err)
 			return err;
@@ -106,6 +119,7 @@ int main(int argc, char **argv)
 		err = latch(&s, start + seconds * 1000 * MS);
 	else
 		while (now() - start < seconds * 1000 * MS && n < MOST) {
+			unsigned int unsignalled = s.unsignalled;
 			struct touch_strip_report r;
 
 			err = touch_strip_read(&s, &r, 100);
@@ -114,7 +128,9 @@ int main(int argc, char **argv)
 			if (!err)
 				continue;
 			if (s.signal < 0)
-				r.time_ns = last_signal(line);
+				r.time_ns = last_signal(line, s.read_ns);
+			else if (s.unsignalled != unsignalled)
+				r.time_ns = 0;	/* nobody knows when that scan ended */
 			reports[n].time_ns = now() - start;
 			reports[n].age_ns = r.time_ns ? now() - r.time_ns : -1;
 			reports[n++].status = r.status;

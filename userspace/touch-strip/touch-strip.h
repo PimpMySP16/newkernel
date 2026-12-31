@@ -15,7 +15,8 @@
 #define TOUCH_STRIP_POSITION	0x007f	/* 0 is the upper end. Stays after a lift */
 
 struct touch_strip_report {
-	int64_t time_ns;		/* end of the scan (the first one after the last look), CLOCK_MONOTONIC */
+	/* CLOCK_MONOTONIC: end of the scan (the first one after the last look). Without a signal, the time of the look */
+	int64_t time_ns;
 	uint16_t status;
 };
 
@@ -24,6 +25,8 @@ struct touch_strip {
 	int64_t wait_ns;		/* longest time between two looks at the chip */
 	int64_t read_ns, scan_ns;	/* last look at the chip, last scan */
 	uint16_t status, low[2], high[2];	/* pads below and above their limits in the last two scans */
+	uint16_t idle[8];		/* what the pads read without a finger */
+	int idle_due, idle_fresh;	/* to be read before the next wait, read since the last look */
 	int settling;			/* scans to ignore after a calibration */
 	unsigned int scans, unsignalled;	/* of these, found without the signal */
 };
@@ -32,8 +35,9 @@ struct touch_strip {
 int touch_strip_open(struct touch_strip *s, const char *spidev);
 
 /*
- * Sleep until the next scan, for at most timeout_ms, and read it. 1: the status has changed, see *report. 0: it has
- * not, or the time is over. Negative: an error number. -ETIMEDOUT: no scan for a second, so a contact may have ended.
+ * Sleep until the next scan, for at most timeout_ms (negative: no limit), and read it. 1: the status has changed, see
+ * *report. 0: it has not, or the time is over. Negative: an error number. -ETIMEDOUT: no scan for a second, or a transfer
+ * that did not end, so a contact may have ended.
  */
 int touch_strip_read(struct touch_strip *s, struct touch_strip_report *report, int timeout_ms);
 

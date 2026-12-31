@@ -31,11 +31,13 @@ static struct {
 	uint16_t reg[0x400], over, under;
 	int pad, line_low, stopped, absent;
 	int64_t ended, touched;		/* the last scan, and the first one with a finger */
-	int scan, result_scan[8];
+	int64_t fell;			/* the scan that pulled the line low */
+	int scan, result_scan[8], looked;	/* looked: the last scan before COMPLETE was read */
 	/* faults */
-	int lose_edge, no_edges, keep_low, line_busy;
+	int lose_edge, no_edges, keep_low, line_busy, glitch, interrupt;
+	int fail, cut;			/* the next transfer fails, all are a word short */
 	/* what the reader did */
-	int looks, writes, slept, mixed, spi_open, line_open;
+	int looks, words, writes, slept, mixed, spi_open, line_open;	/* words: since COMPLETE was read */
 	uint32_t mode;
 	uint16_t written;
 } chip;
@@ -74,8 +76,11 @@ static void run_to(int64_t t)
 		if (chip.line_low || chip.no_edges)
 			continue;
 		chip.line_low = 1;
+		chip.fell = chip.ended;
 		if (chip.lose_edge && chip.scan % chip.lose_edge == 0)
 			continue;
+		if (chip.line_open && chip.glitch && queued < 16)
+			edges[queued++] = chip.ended - 5000;
 		if (chip.line_open && queued < 16)
 			edges[queued++] = chip.ended;
 	}
@@ -92,10 +97,13 @@ static uint16_t chip_read(int reg)
 		chip.reg[reg] = chip.over;
 	if (reg == 0x0a) {
 		chip.looks++;
+		chip.words = 0;
+		chip.looked = chip.scan;
 		chip.reg[reg] = 0;
 		if (!chip.keep_low || chip.looks % chip.keep_low)
 			chip.line_low = 0;
 	}
+	chip.words++;
 	if (reg >= 0x0b && reg < 0x13)
 		chip.mixed += chip.result_scan[reg - 0x0b] != chip.scan - 1;
 	return v;
@@ -133,6 +141,11 @@ static int fake_ioctl(int fd, unsigned long request, void *arg)
 	} else if (request == SPI_IOC_MESSAGE(1)) {
 		CHECK(fd == SPI_FD && chip.mode == (SPI_MODE_3 | SPI_CS_WORD));
 		CHECK(t->speed_hz == 1500000 && t->bits_per_word == 32 && t->len && t->len % 4 == 0 && !t->cs_change);
+		if (chip.fail) {
+			chip.fail = 0;
+			errno = ENXIO;
+			return -1;
+		}
 		for (i = 0; i < t->len / 4; i++) {
 			uint32_t tx = ((uint32_t *)(uintptr_t)t->tx_buf)[i], *rx = (uint32_t *)(uintptr_t)t->rx_buf + i;
 
@@ -151,7 +164,7 @@ static int fake_ioctl(int fd, unsigned long request, void *arg)
 			}
 			run_to(clock_ns + WORD_NS / 2);
 		}
-		return t->len;
+		return t->len - 4 * chip.cut;
 	} else if (request == GPIO_GET_CHIPINFO_IOCTL) {
 		struct gpiochip_info *info = arg;
 
@@ -178,8 +191,12 @@ static int fake_ppoll(struct pollfd *p, int n, const struct timespec *wait, void
 	int64_t end = clock_ns + wait->tv_sec * 1000000000ll + wait->tv_nsec;
 
 	CHECK(n == 1 && !mask && p->events == POLLIN && (p->fd == LINE_FD || p->fd == -1));
-	CHECK(wait->tv_nsec >= 0 && wait->tv_nsec < 1000000000);
-	chip.slept++;
+	CHECK(wait->tv_sec >= 0 && wait->tv_nsec >= 0 && wait->tv_nsec < 1000000000);
+	chip.slept += end > clock_ns;
+	if (chip.interrupt) {
+		errno = EINTR;
+		return -1;
+	}
 	while (p->fd == LINE_FD && !queued && next_pad_ns <= end)
 		run_to(next_pad_ns);
 	if (p->fd == LINE_FD && queued) {
@@ -301,13 +318,13 @@ static void check_arithmetic(void)
 	unsigned int i, k;
 
 	for (i = 0; i < sizeof(known) / sizeof(known[0]); i++) {
-		uint16_t pads[16], status;
+		uint16_t pads[8], idle[8], status;
 
 		for (k = 0; k < 8; k++) {
 			pads[k] = 30000 + known[i].v[k];
-			pads[8 + k] = 30000;
+			idle[k] = 30000;
 		}
-		status = slider(known[i].before, known[i].touched, pads);
+		status = slider(known[i].before, known[i].touched, pads, idle);
 		if (status != known[i].status)
 			printf("case %u: 0x%04x, stock 0x%04x\n", i, status, known[i].status);
 		CHECK(status == known[i].status);
@@ -348,7 +365,7 @@ static void check_signal(void)
 
 static void check_late(void)
 {
-	int i;
+	int i, looks, scan;
 	int64_t t;
 
 	begin();
@@ -362,6 +379,24 @@ static void check_late(void)
 		CHECK(touch_strip_read(&s, &r, 100) == 0);
 		CHECK(clock_ns - t < 10 * MS + REACH);
 	}
+	/* The signal waits for a late reader: its report has the time of the scan, and the next read sleeps again */
+	s.unsignalled = 0;
+	for (i = 1; i < 300; i++) {
+		touch(3, i % 2 ? 1500 : 0);
+		run_to(clock_ns + 2 * SCAN_NS + i * 100003ll);
+		t = chip.fell;
+		looks = chip.looks;
+		if (touch_strip_read(&s, &r, 100))
+			CHECK(r.time_ns == t);
+		CHECK(chip.looks == looks + 1);
+		scan = chip.looked;
+		CHECK(touch_strip_read(&s, &r, 100) >= 0 && chip.looks == looks + 2 && chip.looked == scan + 1);
+		changed(2);
+	}
+	CHECK(s.unsignalled == 0);
+	chip.glitch = 1;	/* two signals: the last one is that of the scan */
+	touch(5, 1500);
+	CHECK(changed(4) && r.time_ns == chip.fell);
 }
 
 /* The line does not fall, or stays low: the next look comes 10 ms after the last one. */
@@ -418,6 +453,15 @@ static void check_stopped(void)
 	while ((n = touch_strip_read(&s, &r, 100)) == 0)
 		;
 	CHECK(n == -EIO && chip.writes == 0);
+	chip.absent = 0;
+	chip.cut = 1;
+	CHECK(touch_strip_read(&s, &r, 100) == -EIO);
+	CHECK(touch_strip_open(&(struct touch_strip){ 0 }, "/dev/spidev2.0") == -EIO && chip.spi_open == 1);
+	chip.cut = 0;
+	chip.fail = 1;
+	CHECK(touch_strip_read(&s, &r, 100) == -ENXIO);
+	CHECK(touch_strip_read(&s, &r, 100) == 0);
+	chip.absent = 1;
 	touch_strip_close(&s);
 	CHECK(!chip.spi_open && !chip.line_open);
 	CHECK(touch_strip_open(&s, "/dev/spidev2.0") == -ENODEV && !chip.spi_open && !chip.line_open);
@@ -450,7 +494,88 @@ static void check_calibration(void)
 	finger[1] = -1200;	/* a pad below its idle value, with a finger elsewhere */
 	for (i = 0; i < 100; i++)
 		CHECK(touch_strip_read(&s, &r, 100) >= 0);
+	CHECK(chip.writes == 1 && (r.status & TOUCH_STRIP_CONTACT));
+	finger[4] = -600;	/* nothing is reported while the pad stays low, so the lift comes after the calibration */
+	finger[6] = 900;
+	for (i = 0; i < 20; i++)
+		CHECK(touch_strip_read(&s, &r, 100) == 0);
 	CHECK(chip.writes == 1);
+	finger[6] = -600;
+	for (i = 0; i < 2; i++)
+		CHECK(touch_strip_read(&s, &r, 100) == 0 && chip.writes == 1);
+	CHECK(changed(8) && r.status == TOUCH_STRIP_POSITION && chip.writes == 2);
+	CHECK(changed(100) == 0 && chip.writes == 2);
+}
+
+/* What the chip's registers mean now */
+static uint16_t current(void)
+{
+	uint16_t idle[8];
+	int k;
+
+	for (k = 0; k < 8; k++)
+		idle[k] = chip.reg[idle_register[k]];
+	return slider(s.status, chip.over, chip.reg + 0x0b, idle);
+}
+
+/* The chip calibrates itself under the finger. */
+static void other_idle_values(int i)
+{
+	int k;
+
+	for (k = 0; k < 8; k++)
+		chip.reg[idle_register[k]] = 30000 + 100 * k + (i * 37 + k * 71) % 280;
+}
+
+/* No report of a moving finger waits for the values without a finger, and those in use are from the last look. */
+static void check_idle(void)
+{
+	int i, k, pad, scan;
+
+	begin();
+	for (i = 0; i < 1000; i++) {	/* a fifth of them without a fault */
+		pad = 2 + i % 4;
+		touch(pad, 3000);
+		CHECK(changed(3) && chip.words == 3 + 16);	/* the contact */
+		for (k = 0; k < 3; k++)
+			CHECK(touch_strip_read(&s, &r, 100) >= 0);
+		CHECK(s.status == current());
+		touch(pad + 1, 3000);
+		CHECK(changed(2) && chip.words == 3 + 8);
+		CHECK(chip.mixed == 0);
+		run_to(clock_ns + i * 7000);
+		other_idle_values(i);
+		if (i % 5 == 0) {	/* one transfer fails while they are read */
+			chip.fail = 1;
+			CHECK(touch_strip_read(&s, &r, 100) == -ENXIO);
+		} else if (i % 5 == 1) {	/* nothing answers for a while */
+			chip.absent = 1;
+			CHECK(touch_strip_read(&s, &r, 100) == -EIO);
+			chip.absent = 0;
+		} else if (i % 5 == 2) {	/* pads below their limits: nothing is read for a while */
+			finger[pad - 2] = -1500;
+			for (k = 0; k < 6; k++)
+				CHECK(touch_strip_read(&s, &r, 100) >= 0);
+			other_idle_values(i + 500);
+			finger[pad - 2] = 0;
+		} else if (i % 5 == 3) {	/* the chip pauses */
+			chip.stopped = 1;
+			for (k = 0; k < 20; k++)
+				CHECK(touch_strip_read(&s, &r, 100) >= 0);
+			other_idle_values(i + 500);
+			chip.stopped = 0;
+		}
+		for (scan = chip.looked; chip.looked < scan + 2;)
+			CHECK(touch_strip_read(&s, &r, 100) >= 0);
+		if (i % 5 == 2)	/* until the last of the low pads is forgotten */
+			CHECK(touch_strip_read(&s, &r, 100) >= 0);
+		CHECK(s.status == current());
+		touch(0, 0);
+		while (s.status & TOUCH_STRIP_CONTACT)
+			CHECK(changed(3));
+		chip.mixed = 0;		/* the reader was late on purpose */
+	}
+	CHECK(chip.writes == 0);
 }
 
 static void check_timeout(void)
@@ -465,6 +590,10 @@ static void check_timeout(void)
 	CHECK(touch_strip_read(&s, &r, 2) == 0 && clock_ns == t + 2 * MS);
 	CHECK(chip.looks == looks);
 	CHECK(touch_strip_read(&s, &r, 100) == 0 && chip.looks == looks + 1);
+	CHECK(touch_strip_read(&s, &r, -1) == 0 && chip.looks == looks + 2);	/* no limit, as for poll() */
+	chip.interrupt = 1;
+	CHECK(touch_strip_read(&s, &r, 100) == 0 && chip.looks == looks + 2);
+	chip.interrupt = 0;
 	/* without the line, wait_ns makes it a timed reader */
 	touch_strip_close(&s);
 	CHECK(touch_strip_open(&s, "/dev/spidev2.0") == 0);
@@ -475,6 +604,9 @@ static void check_timeout(void)
 	CHECK(changed(6) && (r.status & TOUCH_STRIP_CONTACT));
 	t = s.read_ns;
 	CHECK(touch_strip_read(&s, &r, 100) >= 0 && s.read_ns == t + 3 * MS);
+	s.wait_ns = 1500 * MS;
+	t = s.read_ns;
+	CHECK(touch_strip_read(&s, &r, 2000) >= 0 && s.read_ns == t + 1500 * MS);
 	/* also when a scan ends while its state is being read */
 	s.wait_ns = MS;
 	for (i = 0; i < 1000; i++) {
@@ -491,7 +623,8 @@ int main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } cases[] = {
 		{ "arithmetic", check_arithmetic }, { "signal", check_signal }, { "late", check_late }, { "faults", check_faults },
-		{ "stopped", check_stopped }, { "calibration", check_calibration }, { "timeout", check_timeout },
+		{ "stopped", check_stopped }, { "calibration", check_calibration }, { "idle", check_idle },
+		{ "timeout", check_timeout },
 	};
 	unsigned int i;
 

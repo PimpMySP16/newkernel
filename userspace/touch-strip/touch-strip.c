@@ -62,7 +62,7 @@ static int read_registers(struct touch_strip *s, const uint16_t *registers, uint
 }
 
 /* Stock's arithmetic, so that positions and flags stay what they were. */
-static uint16_t slider(uint16_t status, uint16_t touched, const uint16_t *pads)
+static uint16_t slider(uint16_t status, uint16_t touched, const uint16_t *pads, const uint16_t *idle)
 {
 	int32_t up = 0, down = 0, sum, position, i;
 
@@ -74,7 +74,7 @@ static uint16_t slider(uint16_t status, uint16_t touched, const uint16_t *pads)
 	if (touched & (touched + (touched & -touched)))
 		return status | TOUCH_STRIP_TWO;
 	for (i = 0; i < PADS; i++) {
-		int32_t v = abs(pads[i] - pads[PADS + i]);
+		int32_t v = abs(pads[i] - idle[i]);
 
 		up += v * (i ? 30 * i : 1);
 		down += v * (i < PADS - 1 ? 30 * (PADS - 1 - i) : 1);
@@ -106,27 +106,34 @@ static int calibrate(struct touch_strip *s)
 }
 
 /* Look at one finished scan. 1: s->status is new. */
-static int scan(struct touch_strip *s, uint16_t low, uint16_t high)
+static int scan(struct touch_strip *s, uint16_t low, uint16_t high, int idle_fresh)
 {
 	uint16_t pads[2 * PADS], status;
-	int stays_low = low && s->low[0] && s->low[1], untouched = !high && !s->high[0] && !s->high[1], err = 0;
+	int stays_low = low && s->low[0] && s->low[1], untouched = !high && !s->high[0] && !s->high[1], err;
 
 	s->low[1] = s->low[0];
 	s->low[0] = low;
 	s->high[1] = s->high[0];
 	s->high[0] = high;
 	if (s->settling) {
-		if (!--s->settling)
-			s->status = TOUCH_STRIP_POSITION;
-		return 0;
+		if (--s->settling)
+			return 0;
+		status = s->status;
+		s->status = TOUCH_STRIP_POSITION;
+		return status != s->status;	/* the finger may have left while a pad stayed low */
 	}
 	if (stays_low)
 		return untouched ? calibrate(s) : 0;
-	if (high)
-		err = read_registers(s, pad_registers, pads, 2 * PADS);
-	if (err)
-		return err;
-	status = slider(s->status, high, pads);
+	if (high) {
+		err = read_registers(s, pad_registers, pads, idle_fresh ? PADS : 2 * PADS);
+		if (err)
+			return err;
+		if (!idle_fresh)
+			memcpy(s->idle, pads + PADS, sizeof(s->idle));
+		s->idle_due = idle_fresh;
+		s->idle_fresh = !idle_fresh;
+	}
+	status = slider(s->status, high, pads, s->idle);
 	if (status == s->status)
 		return 0;
 	s->status = status;
@@ -139,31 +146,48 @@ int touch_strip_read(struct touch_strip *s, struct touch_strip_report *report, i
 	static const uint16_t state[] = { COMPLETE, LOW, HIGH };
 	struct pollfd p = { .fd = s->signal, .events = POLLIN };
 	struct gpio_v2_line_event events[4];
-	int64_t t = now(), due = s->read_ns + s->wait_ns, end = 0;
+	int64_t due = s->read_ns + s->wait_ns, wait, end = 0, t;
+	struct timespec ts;
 	uint16_t v[3];
-	int err;
+	int n, idle_fresh, err;
 
 	/*
-	 * The signal is a falling edge, and the line stays low until COMPLETE has been read. So a scan that nobody
-	 * read, or a read that failed, would be the last signal. Look at the chip after wait_ns without one.
+	 * What the pads read without a finger, for the next scan: read here, it keeps no report waiting. Under a finger the
+	 * chip changes these values only when it calibrates itself anew. They are used for one look and then read again.
 	 */
-	if (t < due) {
-		struct timespec ts = { .tv_nsec = due - t < timeout_ms * MS ? due - t : timeout_ms * MS };
-		int n = ppoll(&p, 1, &ts, NULL);
-
-		if (n < 0)
-			return errno == EINTR ? 0 : -errno;
-		if (n) {
-			n = read(s->signal, events, sizeof(events));
-			if (n < (int)sizeof(events[0]))
-				return n < 0 ? -errno : -EIO;
-			end = events[n / sizeof(events[0]) - 1].timestamp_ns;
-		}
-		t = now();
-		if (!end && t < due)
-			return 0;
+	if (s->idle_due) {
+		s->idle_due = 0;
+		err = read_registers(s, pad_registers + PADS, s->idle, PADS);
+		if (err)
+			return err;
+		s->idle_fresh = 1;
 	}
+	/*
+	 * The signal is a falling edge, and the line stays low until COMPLETE has been read. So a scan that nobody
+	 * read, or a read that failed, would be the last signal. Look at the chip after wait_ns without one. When that
+	 * time is over already, a signal may still be waiting.
+	 */
+	wait = due - now();
+	if (timeout_ms >= 0 && wait > timeout_ms * MS)
+		wait = timeout_ms * MS;
+	if (wait < 0)
+		wait = 0;
+	ts = (struct timespec){ .tv_sec = wait / (1000 * MS), .tv_nsec = wait % (1000 * MS) };
+	n = ppoll(&p, 1, &ts, NULL);
+	if (n < 0)
+		return errno == EINTR ? 0 : -errno;
+	if (n) {
+		n = read(s->signal, events, sizeof(events));
+		if (n < (int)sizeof(events[0]))
+			return n < 0 ? -errno : -EIO;
+		end = events[n / sizeof(events[0]) - 1].timestamp_ns;
+	}
+	t = now();
+	if (!end && t < due)
+		return 0;
 	s->read_ns = t;
+	idle_fresh = s->idle_fresh;
+	s->idle_fresh = 0;
 	err = read_registers(s, state, v, 3);
 	if (err)
 		return err;
@@ -174,7 +198,7 @@ int touch_strip_read(struct touch_strip *s, struct touch_strip_report *report, i
 	s->scan_ns = t;
 	s->scans++;
 	s->unsignalled += !end;
-	err = scan(s, v[1] & 0xff, v[2] & 0xff);
+	err = scan(s, v[1] & 0xff, v[2] & 0xff, idle_fresh);
 	if (err > 0) {
 		report->time_ns = end ? end : t;
 		report->status = s->status;
