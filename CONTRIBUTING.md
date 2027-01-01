@@ -35,7 +35,7 @@ See [`docs/DEV-GROUP-ROADMAP.md`](docs/DEV-GROUP-ROADMAP.md) for active workstre
 
 ## 3. Pull Requests, Drafts & GitHub Native Auto-Merge
 
-`labestiaroot/newkernel` is a public repository using **GitHub Native Auto-Merge** (`allow_auto_merge: true`, `allow_update_branch: true`, `delete_branch_on_merge: true`), governed by the active **`main-protection`** Repository Ruleset (blocks direct pushes, force-pushes, and deletion of `main`, and requires a Pull Request plus the mandatory **`CI Gate`** status check):
+`PimpMySP16/newkernel` is a public repository using **GitHub Native Auto-Merge** (`allow_auto_merge: true`, `allow_update_branch: true`, `delete_branch_on_merge: true`), governed by the active **`main-protection`** Repository Ruleset (blocks direct pushes, force-pushes, and deletion of `main`, and requires a Pull Request plus the mandatory **`CI Gate`** status check):
 
 - **Core Devteam Workflow (`write` / `admin` Only):** Only the core devteam (`labestiaroot`, `hdslave`, `Tristantinus`, `jpanneton`) holds `write`/`admin` permissions. Core maintainers open PRs from branches in the main repository and click **Enable auto-merge** (or run `gh pr merge --auto --squash`) so GitHub automatically squash-merges and deletes the branch once **`CI Gate`** passes.
 - **Draft PRs & Immediate Merge:** Open work-in-progress PRs as **Draft PRs** to hold them. Transitioning a Draft PR to **Ready for review** while **`CI Gate`** is already green triggers an immediate native merge without re-running CI, and the native merge automatically dispatches `on: push` on `main`, keeping `ccache` warm.

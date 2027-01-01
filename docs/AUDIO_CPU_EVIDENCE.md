@@ -5,7 +5,7 @@ type: evidence-report
 version: "1.1.0"
 status: active
 date: "2026-12-18"
-repository: "labestiaroot/newkernel"
+repository: "PimpMySP16/newkernel"
 author: Tristantinus
 measured_kernels:
   - "stock 3.0.101-2790-gc248ed7"

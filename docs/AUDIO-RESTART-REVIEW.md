@@ -12,27 +12,27 @@ Each row names a draft at the revision used for the experiment. A stacked patch 
 
 | PR | Head | Base | Review focus |
 | --- | --- | --- | --- |
-| [#40](https://github.com/labestiaroot/newkernel/pull/40) | `42b6b3cb` | main | Keep callback ownership valid during STOP. Check period arithmetic and ring bounds. |
-| [#41](https://github.com/labestiaroot/newkernel/pull/41) | `f3d4cb77` | main | Initialize early IRQ options safely and reject incorrect wire clocks or geometry. |
-| [#42](https://github.com/labestiaroot/newkernel/pull/42) | `831d7b48` | #40 | Distinguish advancing PCM positions from an idle RUNNING state. Check FIFO and cyclic faults. |
-| [#43](https://github.com/labestiaroot/newkernel/pull/43) | `cacac7ce` | #40 | Shorten SDMA channel-zero setup under lock and reject failed setup or submit. |
-| [#44](https://github.com/labestiaroot/newkernel/pull/44) | `322fa5cc` | main | Keep auxiliary SPI and UART traffic off audio DMA. Check CPU cost and control jitter under load. |
-| [#46](https://github.com/labestiaroot/newkernel/pull/46) | `74160557` | main | Check the active cookie before searching queued descriptors on a position query. |
-| [#48](https://github.com/labestiaroot/newkernel/pull/48) | `bc5a15e1` | main | Verify effective IRQ masks with rollback. The CPU 1 placement experiment is opt-in. |
-| [#49](https://github.com/labestiaroot/newkernel/pull/49) | `e29a3e28` | #40 | Count elapsed time from a confirmed SSI stop. Keep a full fallback delay on busy readback. |
-| [#51](https://github.com/labestiaroot/newkernel/pull/51) | `2a5a8fa5` | main | Serialize duplex SSI triggers. Keep the strict FIFO-prefill rejection mode opt-in pending hardware. |
-| [#52](https://github.com/labestiaroot/newkernel/pull/52) | `8b77a1aa` | #49 | Bound cyclic service when another channel is waiting and the running SSI has reasserted its IRQ. |
-| [#53](https://github.com/labestiaroot/newkernel/pull/53) | `a4249a98` | main | Reject RCU stalls, starvation and missed grace-period wakes even when guest initialization succeeds. |
-| [#54](https://github.com/labestiaroot/newkernel/pull/54) | `f812c78e` | #52 | Retain the same absolute deadline across wakeups and preemption. |
-| [#55](https://github.com/labestiaroot/newkernel/pull/55) | `1c8790fd` | main | Yield between ARM stop-machine checks on serialized vCPUs. This addresses boot stalls. |
-| [#56](https://github.com/labestiaroot/newkernel/pull/56) | `b14a46ff` | main | Invalidate stale kernel objects after patch removal. Compare linked code after reverting a patch. |
-| [#57](https://github.com/labestiaroot/newkernel/pull/57) | `1eaaa7da` | main | Yield after the secondary stop IPI. This is a separate reboot path. |
-| [#58](https://github.com/labestiaroot/newkernel/pull/58) | `68a06d2c` | main | Use unbound SP-16 retirement work. Hold for the immediate-restart regression. |
-| [#59](https://github.com/labestiaroot/newkernel/pull/59) | `a77b5287` | main | Compare per-CPU timer counters at both boundaries. The first console warning can precede a run. |
-| [#60](https://github.com/labestiaroot/newkernel/pull/60) | `9630b130` | main | Constrain unbound work to CPUs 0–2 independently of full dynticks. Per-CPU work still needs #58. |
-| [#61](https://github.com/labestiaroot/newkernel/pull/61) | `57e54119` | #54 | Reuse one synchronized two-period allocation per SSI SP channel, disabled by default. |
-| [#62](https://github.com/labestiaroot/newkernel/pull/62) | `1892d872` | #40 | Order the count read and ownership store in the non-HDMI cyclic SDMA loop. |
-| [#63](https://github.com/labestiaroot/newkernel/pull/63) | `fabd2ff8` → `e5177c58` | main | Exercise all five PCM states and measure per-round restart phases and SDMA work placement in QEMU. |
+| [#40](https://github.com/PimpMySP16/newkernel/pull/40) | `42b6b3cb` | main | Keep callback ownership valid during STOP. Check period arithmetic and ring bounds. |
+| [#41](https://github.com/PimpMySP16/newkernel/pull/41) | `f3d4cb77` | main | Initialize early IRQ options safely and reject incorrect wire clocks or geometry. |
+| [#42](https://github.com/PimpMySP16/newkernel/pull/42) | `831d7b48` | #40 | Distinguish advancing PCM positions from an idle RUNNING state. Check FIFO and cyclic faults. |
+| [#43](https://github.com/PimpMySP16/newkernel/pull/43) | `cacac7ce` | #40 | Shorten SDMA channel-zero setup under lock and reject failed setup or submit. |
+| [#44](https://github.com/PimpMySP16/newkernel/pull/44) | `322fa5cc` | main | Keep auxiliary SPI and UART traffic off audio DMA. Check CPU cost and control jitter under load. |
+| [#46](https://github.com/PimpMySP16/newkernel/pull/46) | `74160557` | main | Check the active cookie before searching queued descriptors on a position query. |
+| [#48](https://github.com/PimpMySP16/newkernel/pull/48) | `bc5a15e1` | main | Verify effective IRQ masks with rollback. The CPU 1 placement experiment is opt-in. |
+| [#49](https://github.com/PimpMySP16/newkernel/pull/49) | `e29a3e28` | #40 | Count elapsed time from a confirmed SSI stop. Keep a full fallback delay on busy readback. |
+| [#51](https://github.com/PimpMySP16/newkernel/pull/51) | `2a5a8fa5` | main | Serialize duplex SSI triggers. Keep the strict FIFO-prefill rejection mode opt-in pending hardware. |
+| [#52](https://github.com/PimpMySP16/newkernel/pull/52) | `8b77a1aa` | #49 | Bound cyclic service when another channel is waiting and the running SSI has reasserted its IRQ. |
+| [#53](https://github.com/PimpMySP16/newkernel/pull/53) | `a4249a98` | main | Reject RCU stalls, starvation and missed grace-period wakes even when guest initialization succeeds. |
+| [#54](https://github.com/PimpMySP16/newkernel/pull/54) | `f812c78e` | #52 | Retain the same absolute deadline across wakeups and preemption. |
+| [#55](https://github.com/PimpMySP16/newkernel/pull/55) | `1c8790fd` | main | Yield between ARM stop-machine checks on serialized vCPUs. This addresses boot stalls. |
+| [#56](https://github.com/PimpMySP16/newkernel/pull/56) | `b14a46ff` | main | Invalidate stale kernel objects after patch removal. Compare linked code after reverting a patch. |
+| [#57](https://github.com/PimpMySP16/newkernel/pull/57) | `1eaaa7da` | main | Yield after the secondary stop IPI. This is a separate reboot path. |
+| [#58](https://github.com/PimpMySP16/newkernel/pull/58) | `68a06d2c` | main | Use unbound SP-16 retirement work. Hold for the immediate-restart regression. |
+| [#59](https://github.com/PimpMySP16/newkernel/pull/59) | `a77b5287` | main | Compare per-CPU timer counters at both boundaries. The first console warning can precede a run. |
+| [#60](https://github.com/PimpMySP16/newkernel/pull/60) | `9630b130` | main | Constrain unbound work to CPUs 0–2 independently of full dynticks. Per-CPU work still needs #58. |
+| [#61](https://github.com/PimpMySP16/newkernel/pull/61) | `57e54119` | #54 | Reuse one synchronized two-period allocation per SSI SP channel, disabled by default. |
+| [#62](https://github.com/PimpMySP16/newkernel/pull/62) | `1892d872` | #40 | Order the count read and ownership store in the non-HDMI cyclic SDMA loop. |
+| [#63](https://github.com/PimpMySP16/newkernel/pull/63) | `fabd2ff8` → `e5177c58` | main | Exercise all five PCM states and measure per-round restart phases and SDMA work placement in QEMU. |
 
 ## What the linked image does
 

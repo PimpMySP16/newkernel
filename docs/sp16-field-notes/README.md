@@ -5,7 +5,7 @@ type: field-notes
 version: "1.0.0"
 status: active
 date: "2026-12-18"
-repository: "labestiaroot/newkernel"
+repository: "PimpMySP16/newkernel"
 author: Tristantinus
 covers:
   - "stock 3.0.101-2790-gc248ed7 (Pioneer firmware as shipped)"
@@ -46,13 +46,13 @@ Every fact has a label saying how we know it, and a date.
 | **static** | Static analysis of stock binaries (the 1.60 kernel image or the stock application). Facts only, no code or addresses beyond what is needed. |
 | **6.12 src** | Read in the mainline 6.12.120 source. |
 | **inferred** | Reasoned from the above, not measured. Treat as a hypothesis. |
-| **schematic** | From the repo owner's schematic cross-check, as posted on [#13](https://github.com/labestiaroot/newkernel/pull/13). |
+| **schematic** | From the repo owner's schematic cross-check, as posted on [#13](https://github.com/PimpMySP16/newkernel/pull/13). |
 | **observed** | Seen on the unit, but not as a controlled measurement (a log line, a one-off event). |
 | **code** | Read in code we name: a PR here (for example "#26 code"), or our application. |
 
 A few rows name their source directly instead: the boot contract, a repo rule, a build, a group decision.
 
-**Dates** are the local day of the unit session. Our evidence PR [#25](https://github.com/labestiaroot/newkernel/pull/25) uses UTC, so a late-evening run can carry the next day's date there.
+**Dates** are the local day of the unit session. Our evidence PR [#25](https://github.com/PimpMySP16/newkernel/pull/25) uses UTC, so a late-evening run can carry the next day's date there.
 
 **One unit.** Every measurement here comes from one SP-16. Where a number could depend on the unit (fuses, temperature, clock trim), the text says "on this unit".
 
@@ -60,21 +60,21 @@ A few rows name their source directly instead: the boot contract, a repo rule, a
 
 | PR | What it carries | State when written |
 | :--- | :--- | :--- |
-| [#13](https://github.com/labestiaroot/newkernel/pull/13) | SDMA (firmware fetched, no blob), console, shared codec reset, USB-A host, tempmon | merged |
-| [#14](https://github.com/labestiaroot/newkernel/pull/14) | Stock sound cards: `imx-sp16` machine driver, 45.1584 MHz SSI clock, SSI3 slaved to SSI2, stock codec bytes, patch 0006 | merged |
-| [#20](https://github.com/labestiaroot/newkernel/pull/20) | USB-B Epson S1R72V27 device controller port (compile-tested) | draft |
-| [#22](https://github.com/labestiaroot/newkernel/issues/22) | Issue: the #21 app start on hardware | issue |
-| [#23](https://github.com/labestiaroot/newkernel/issues/23) | Issue: audio clock and SSI3 role in the driver review (settled on 45.1584 MHz, SSI3 slaved) | issue |
-| [#25](https://github.com/labestiaroot/newkernel/pull/25) | Evidence: audio-thread CPU, stock vs 6.12 (builds, project, method, raw data) | draft |
-| [#26](https://github.com/labestiaroot/newkernel/pull/26) | Init: hardware-proven app start, restart and exit | draft |
-| [#27](https://github.com/labestiaroot/newkernel/pull/27) | Display: stock LCD timing, no fbcon | draft |
-| [#28](https://github.com/labestiaroot/newkernel/pull/28) | GPU power held on (PU LDO bypass, PU domain always on), etnaviv cores | draft |
-| [#29](https://github.com/labestiaroot/newkernel/pull/29) | Panel on the native ECSPI1 SS1, CS per word in hardware, PIO | draft |
-| [#30](https://github.com/labestiaroot/newkernel/pull/30) | Pins 133/134/MIDI_PASS app-switchable, boot level 0 | draft |
-| [#31](https://github.com/labestiaroot/newkernel/pull/31) | No full dynticks (`NO_HZ_IDLE`) | draft |
-| [#32](https://github.com/labestiaroot/newkernel/pull/32) | Exploit hardening off (security trade-off, maintainer decision) | draft |
-| [#33](https://github.com/labestiaroot/newkernel/pull/33) | PMU on all cores, MMDC power saving as stock | draft |
-| [#36](https://github.com/labestiaroot/newkernel/pull/36) | PU power gating as stock (patch 0019), replaces "held on" from #28 | draft |
+| [#13](https://github.com/PimpMySP16/newkernel/pull/13) | SDMA (firmware fetched, no blob), console, shared codec reset, USB-A host, tempmon | merged |
+| [#14](https://github.com/PimpMySP16/newkernel/pull/14) | Stock sound cards: `imx-sp16` machine driver, 45.1584 MHz SSI clock, SSI3 slaved to SSI2, stock codec bytes, patch 0006 | merged |
+| [#20](https://github.com/PimpMySP16/newkernel/pull/20) | USB-B Epson S1R72V27 device controller port (compile-tested) | draft |
+| [#22](https://github.com/PimpMySP16/newkernel/issues/22) | Issue: the #21 app start on hardware | issue |
+| [#23](https://github.com/PimpMySP16/newkernel/issues/23) | Issue: audio clock and SSI3 role in the driver review (settled on 45.1584 MHz, SSI3 slaved) | issue |
+| [#25](https://github.com/PimpMySP16/newkernel/pull/25) | Evidence: audio-thread CPU, stock vs 6.12 (builds, project, method, raw data) | draft |
+| [#26](https://github.com/PimpMySP16/newkernel/pull/26) | Init: hardware-proven app start, restart and exit | draft |
+| [#27](https://github.com/PimpMySP16/newkernel/pull/27) | Display: stock LCD timing, no fbcon | draft |
+| [#28](https://github.com/PimpMySP16/newkernel/pull/28) | GPU power held on (PU LDO bypass, PU domain always on), etnaviv cores | draft |
+| [#29](https://github.com/PimpMySP16/newkernel/pull/29) | Panel on the native ECSPI1 SS1, CS per word in hardware, PIO | draft |
+| [#30](https://github.com/PimpMySP16/newkernel/pull/30) | Pins 133/134/MIDI_PASS app-switchable, boot level 0 | draft |
+| [#31](https://github.com/PimpMySP16/newkernel/pull/31) | No full dynticks (`NO_HZ_IDLE`) | draft |
+| [#32](https://github.com/PimpMySP16/newkernel/pull/32) | Exploit hardening off (security trade-off, maintainer decision) | draft |
+| [#33](https://github.com/PimpMySP16/newkernel/pull/33) | PMU on all cores, MMDC power saving as stock | draft |
+| [#36](https://github.com/PimpMySP16/newkernel/pull/36) | PU power gating as stock (patch 0019), replaces "held on" from #28 | draft |
 
 ## The short list: things that hang, reset or damage
 

@@ -31,7 +31,7 @@ Pads, buttons, encoders, pots, LEDs, the touch screen and the POWER key all go t
 | :--- | :--- | :--- |
 | Stock muxes DISP0_DAT15 as the **native ECSPI1_SS1** and lets the controller negate SS between 32-bit words (burst length 32, SS_CTL). The panel expects CS framed per word. | GPL (`board-mx6q_sabresd.h`, `drivers/spi/spi_imx.c`) | 2026-12-17 |
 | With a GPIO chip select, a 128-byte frame on 6.12 is 32 separate 4-byte transfers: one interrupt and wake-up per word, about **10,000 SPI interrupts per second** on CPU 0, and the reader cost **37.5 %** of CPU 0. | measured | 2026-12-18 |
-| Native SS1 plus `SPI_CS_WORD` (a small patch lets `spidev` pass it) makes the frame one transfer, framed per word in hardware: the reader drops to **6-8 %** of CPU 0. See [#29](https://github.com/labestiaroot/newkernel/pull/29). | measured | 2026-12-18 |
+| Native SS1 plus `SPI_CS_WORD` (a small patch lets `spidev` pass it) makes the frame one transfer, framed per word in hardware: the reader drops to **6-8 %** of CPU 0. See [#29](https://github.com/PimpMySP16/newkernel/pull/29). | measured | 2026-12-18 |
 | In 6.12's `spi-imx`, a 4-byte transfer at 1.5 MHz is above the polling limit, so each word waits for an interrupt and wakes the calling thread. | 6.12 src | 2026-12-17 |
 | **With the panel on SDMA the unit had audio xruns** (A/B runs: 7 / 0 / 4 per 30 s). In PIO: 0 since. Keep `ecspi1` without `dmas`. | measured | 2026-12-18 |
 | With native SS1, the GPIO line that a `cs-gpios` entry would have held for CS0 (the updater MCU, "ucom1") must still be kept inactive: #29 holds it with a gpio-hog. | #29 + inferred | 2026-12-18 |

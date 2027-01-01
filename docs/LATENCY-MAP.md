@@ -1,6 +1,6 @@
 # SP-16 latency map
 
-Baseline [77ad668](https://github.com/labestiaroot/newkernel/commit/77ad668280a000cc41d405482d608a247ab7136c), Linux 6.12.120, 29 December 2026. Patch numbers follow the [applied series](../kernel/patches/series). The ordering below sets investigation priorities. There is no simultaneous on-device trace of these paths on this revision.
+Baseline [77ad668](https://github.com/PimpMySP16/newkernel/commit/77ad668280a000cc41d405482d608a247ab7136c), Linux 6.12.120, 29 December 2026. Patch numbers follow the [applied series](../kernel/patches/series). The ordering below sets investigation priorities. There is no simultaneous on-device trace of these paths on this revision.
 
 ## Where the paths meet
 

@@ -8,7 +8,7 @@ date: 2026-12-05
 author: security-director (red-team-critic)
 tier: Tier 1
 wave: 0
-repo_target: labestiaroot/newkernel
+repo_target: PimpMySP16/newkernel
 invariants_enforced:
   - INV-FW-01
   - INV-FW-02
@@ -29,7 +29,7 @@ sanitization_policy: "Strict Clean-Room (INV-FW-03): zero RFC 1918 IPs, zero rea
 
 > **Document Status:** `FORMAL WAVE 0 SPECIFICATION (BINDING)`  
 > **Architecture Scope:** Strategy A — Zero-Flash Volatile DRAM Kernel Booting on Pioneer DJ TORAIZ SP-16 (`MCIMX6Q5EYM10AD`, stock `Linux 3.0.101-2790-gc248ed7 #4 SMP PREEMPT`, `U-Boot 2009.08-svn`, `bootmenu` USB app `-> launch-kernel.sh ->` Ring-0 `kexec_ram.ko ->` ARMv7 1:1 MMU-off stub `->` Mainline `Linux 6.12 LTS` + `initramfs` + `eth0` SSH)  
-> **Target Public Repository:** `labestiaroot/newkernel` (locked private until Wave 6 Red Team `RT-01..RT-10` & Go-Public Gate pass)  
+> **Target Public Repository:** `PimpMySP16/newkernel` (locked private until Wave 6 Red Team `RT-01..RT-10` & Go-Public Gate pass)\
 > **Clean-Room Policy (`INV-FW-03`):** Zero RFC 1918 private IPs (use `${SP16_IP}`), zero real MAC addresses, zero OCOTP fuse/serial values, zero local host paths (use `${WORKSPACE_ROOT}`), and zero unit encryption key filenames or raw/encoded key bytes.
 
 ---
@@ -45,7 +45,7 @@ sanitization_policy: "Strict Clean-Room (INV-FW-03): zero RFC 1918 IPs, zero rea
 | **`AST-03`** | **Hardware Electrical & Silicon Safety** | `GPIO3_IO29` (pin `93`, `SABRESD_POWER_OFF`), `GPIO5_IO05` (pin `133`, `SEL_xDSF/THRU`), `GPIO4_IO30` (pin `126`, `ADDA_xRST`), `GPIO1_IO05` (pin `5`, `MIDI_PASS`), `GPIO5_IO06` (pin `134`, `LMT_xOFF`), `GPIO5_IO31` (pin `159`, `XREADY2`); `AD7147` touchstrip (`/dev/cdc_spi2.0`); `DAC7811` filter CV (`/dev/dac_spi4.0`, `[4..3276]`); `AK4458VN` (`SSI1`), `AK4452VN` (`SSI2`/`SSI3`), `AK5386VT` codecs + Prophet-6 relays (`RY5400`/`RY6200`); `imx2-wdt` (`CONFIG_WATCHDOG_NOWAYOUT=y`, `60 s`); `M2 uCOM` (`IC8008`, `/dev/subucom_spi0.1`); LCD backlight (`/dev/backlight` `156:0` vs `/sys/class/backlight/backlight*`). | **Zero Hardware Damage / Zero Uncontrolled Power Cut:** Prevent instant rail drops (`pin 93`), `kernel Oops` (`backlight*`), irreversible `60 s` watchdog resets, `2,000 ms` `AD7147` stalls, `galcore` `BUG_ON` deadlocks, SSI spinlock hangs, LED overcurrent (`> 74`), and wrong-unit (`djs1000`) boot jumps. |
 | **`AST-04`** | **USB FAT32 Boot Stick & Volatile RAM Staging** | Removable FAT32 MBR drive at `/media/usb1/sda1` (`BOOTMENU_STICK`) holding `autoexec.bin` and `apps/live-kernel/` (repo `bootmenu-app/`: `zImage-dtb` / `zImage`, `imx6q-toraiz-sp16.dtb`, `initramfs`, `kexec_ram.ko`, `launch-kernel.sh`, `app.ini`), plus `128 MiB` `tmpfs` (`/dev/sp16-ram` / `/tmp/bootmenu/run`) bypassing stock `10 MiB` `rwfs`. | **Integrity & Clean Unmount:** Prevent fixed-drive overwrite on host (`tools/stage-usb.ps1`), prevent FAT32 `fat_free_clusters` -> `EROFS` corruption by detaching `$LOG_RUN` to `/dev/console` and running `sync()` + `MS_REMOUNT \| MS_RDONLY` before Ring-0 jump, and enforce payload bounds. |
 | **`AST-05`** | **Volatile DRAM Execution Chain & Mainline `6.12` SSH** | Stock `Linux 3.0.101` (`CONFIG_MODVERSIONS=y`, no `CONFIG_KEXEC`, no `CONFIG_MODULE_FORCE_LOAD`) `->` `kexec_ram.ko` `->` `PL310` L2 + `cpu_down(1..3)` + DMA quiesce `->` 1:1 MMU-off stub (`0x12000000`, protecting `0x4FF00000..0x4FFFFFFF` `ramoops`) `->` Mainline `Linux 6.12 LTS` + `initramfs` + `eth0` (`IC2602 LAN8720A-CP` `100Base-TX`, `${SP16_IP}`). | **Deterministic Atomic Handoff & Authenticated Access:** Zero memory corruption or cache incoherence during handoff; key-only SSH authentication on `${SP16_IP}` with zero exposed flash partitions or plaintext credentials. |
-| **`AST-06`** | **Clean-Room IP, Secrets & Public Repo Readiness** | All source files, Device Tree `.dts`, kernel defconfigs, CI workflows, release tarballs, build scripts, and docs in `projects/newkernel` (`labestiaroot/newkernel`). | **Zero Leak (`INV-FW-03`):** Zero RFC 1918 private IPs, zero real hardware MACs, zero OCOTP serials/fuses, zero developer host paths, zero proprietary binaries, and zero unit encryption key filenames or bytes across working tree and git history. |
+| **`AST-06`** | **Clean-Room IP, Secrets & Public Repo Readiness** | All source files, Device Tree `.dts`, kernel defconfigs, CI workflows, release tarballs, build scripts, and docs in `projects/newkernel` (`PimpMySP16/newkernel`). | **Zero Leak (`INV-FW-03`):** Zero RFC 1918 private IPs, zero real hardware MACs, zero OCOTP serials/fuses, zero developer host paths, zero proprietary binaries, and zero unit encryption key filenames or bytes across working tree and git history. |
 
 ---
 
@@ -72,7 +72,7 @@ flowchart TB
 
     subgraph TB4["TB-4: Runtime Network & Public Repository"]
         SSH["Mainline 6.12 eth0 (LAN8720A-CP 100Base-TX)\n${SP16_IP}:22 Key-Only SSH + Zero-Flash /dev Policy"]
-        PUB["GitHub Public Release (labestiaroot/newkernel)\nINV-FW-03 Clean-Room Scrubbed + Signed Checksums"]
+        PUB["GitHub Public Release (PimpMySP16/newkernel)\nINV-FW-03 Clean-Room Scrubbed + Signed Checksums"]
     end
 
     UP -->|"TB-1: Pinned Refs & Reproducible Build"| CI
@@ -105,12 +105,12 @@ flowchart TB
   1. `launch-kernel.sh` MUST validate `BOOTMENU_UNIT = sp16` (`EXIT_UNIT_GUARD = 1`), validate SHA-256 (`openssl dgst -sha256`, `EXIT_MISSING_PAYLOAD = 2`) of `kexec_ram.ko`, `zImage-dtb`, `imx6q-toraiz-sp16.dtb`, and `initramfs` in `128 MiB` `tmpfs` RAM before touching system state, stop `EP085_Main_R` strictly via `SIGTERM` (never `SIGSEGV`/`SIGABRT`, preventing `DebugSub::launchGdbserver` from formatting `/dev/mtd12`), stop `bootmenu`/`dropbear`/`Xfbdev`/`udevd` cleanly, redirect stdout/stderr off `$LOG_RUN` (`exec >/dev/console 2>&1`), run `sync`, remount `/media/usb1/sda1` and `/mnt/emmc` read-only (`mount -o remount,ro`), and verify `,ro` in `/proc/mounts` (`EXIT_RO_REMOUNT_FAIL = 3`) BEFORE `insmod kexec_ram.ko` (`EXIT_INSMOD_OR_STAGE_FAIL = 4`).
   2. `kexec_ram.ko` MUST match exact stock `vermagic` (`3.0.101-2790-gc248ed7 SMP preempt mod_unload modversions ARMv7`) and `__kcrctab_*` symbol CRCs, validate `zImage` ARM zImage magic (`0x016F2818` at `+0x24`), `FDT` magic (`0xD00DFEED` at `+0x00`), non-zero/non-truncated bounds, non-overlapping physical DDR3 placement within `0x10008000..0x4BEFFFFF` (excluding `0x4FF00000..0x4FFFFFFF` `ramoops`), and clean `cpu_down(1..3)` + DMA quiesce + `outer_flush_all()` + `outer_disable()` before entering the 1:1 MMU-off identity-mapped trampoline (`0x12000000`).
 
-### 2.4 `TB-4` — Runtime `eth0` SSH (`${SP16_IP}`) & Public GitHub Release (`labestiaroot/newkernel`)
-- **Boundary Crossing:** Network packets on `eth0` (`IC2602 LAN8720A-CP` `100Base-TX` RMII) reach the SSH daemon inside Mainline `6.12 LTS` on `${SP16_IP}`, and repository/release artifacts cross from private development to the public `labestiaroot/newkernel` GitHub repository.
+### 2.4 `TB-4` — Runtime `eth0` SSH (`${SP16_IP}`) & Public GitHub Release (`PimpMySP16/newkernel`)
+- **Boundary Crossing:** Network packets on `eth0` (`IC2602 LAN8720A-CP` `100Base-TX` RMII) reach the SSH daemon inside Mainline `6.12 LTS` on `${SP16_IP}`, and repository/release artifacts cross from private development to the public `PimpMySP16/newkernel` GitHub repository.
 - **Threat Assumptions:** Unauthenticated network peers on the local LAN/link-local segment could attempt brute-force SSH login, password/keyboard-interactive login, or SFTP/forwarding abuse; an authenticated shell could inadvertently access internal NAND/eMMC if exposed RW; and public Git commits/releases could expose RFC 1918 lab IPs, hardware MACs, OCOTP serials, developer host paths, or unit `dm-crypt` secrets (`INV-FW-03`).
 - **Mandatory Controls:**
   1. Mainline `6.12` SSH (Dropbear `>= 2020.79` or OpenSSH) MUST bind only after explicit opt-in configuration, enforce key-only authentication (`-s -g` / `PasswordAuthentication no`), disable root password login (`PermitEmptyPasswords no`), and enforce non-persistent/read-only protection on GPMI-NAND and eMMC block devices in DTS/initramfs.
-  2. Public release and repository publication (`labestiaroot/newkernel`) are gated by automated CI secret/clean-room scanning across full git history (`git log --all -p`), release archives, and docs, plus `RT-01..RT-10` sign-off.
+  2. Public release and repository publication (`PimpMySP16/newkernel`) are gated by automated CI secret/clean-room scanning across full git history (`git log --all -p`), release archives, and docs, plus `RT-01..RT-10` sign-off.
 
 ---
 
@@ -228,9 +228,9 @@ Every Wave 6 release candidate for `projects/newkernel` MUST pass all 10 reprodu
 | **`RT-09`** | `CWE-200`, `CWE-312` / `INV-FW-03` | Scan entire `projects/newkernel` working tree, `git log --all -p` commit history, `initramfs` filesystem contents, `.dts`, and `.ko` strings (`strings kexec_ram.ko`) for RFC 1918 private IPv4 patterns, IEEE MAC-48 patterns, OCOTP serial patterns, host paths, and unit `dm-crypt` key filenames/bytes. | `0` secret, PII, RFC 1918 IP, real MAC, OCOTP serial, or host path findings across tree, git history, and compiled binaries. |
 | **`RT-10`** | `CWE-829`, `CWE-287` / `TB-1` & `TB-4` | Audit `.github/workflows/*.yml`, `Dockerfile*`, and `initramfs` `Dropbear`/`sshd` config: verify SHA/digest pinning, SBOM + attestation generation, `PasswordAuthentication no` / `-s -g`, and absence of unlocked root password or auto-mounted RW flash in `6.12` `/init`. | `0` unpinned external refs/images; `100%` passwordless SSH logins rejected; `0` RW internal NAND/eMMC mounts at mainline `6.12` boot. |
 
-### 5.2 Binding Go-Public Gate (`labestiaroot/newkernel` Private -> Public Unlock)
+### 5.2 Binding Go-Public Gate (`PimpMySP16/newkernel` Private -> Public Unlock)
 
-The `labestiaroot/newkernel` repository MUST remain **private** until ALL of the following binary conditions are verified and recorded in the Wave 6 Master Audit Ledger:
+The `PimpMySP16/newkernel` repository MUST remain **private** until ALL of the following binary conditions are verified and recorded in the Wave 6 Master Audit Ledger:
 
 1. **Red Team Certification (`10/10`):** `RT-01` through `RT-10` executed in Wave 6 with **100% PASS** (`0` open `CRITICAL` or `HIGH` vulnerabilities).
 2. **Full Git History `INV-FW-03` Cleanliness (`0` Leaks):** `RT-09` passes not only on `HEAD`, but across every commit, tag, and branch in `git log --all` (if any prior commit contained a leak, history must be squashed/rewritten cleanly before flipping visibility).

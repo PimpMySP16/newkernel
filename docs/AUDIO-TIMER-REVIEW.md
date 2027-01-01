@@ -6,9 +6,9 @@ This review supersedes the integration order in the [restart review](AUDIO-RESTA
 
 ## Rehearsal
 
-The combined build of 32 code, QA and tools PRs uses Linux 6.12.120 on main `849806e5`. [Final CI](https://github.com/labestiaroot/newkernel/actions/runs/50522347405) uses commit `09de4b0b`, tree `f61cd84c30000f1ec671c55fcc54f99f1b2cb64f`. #64 carries these notes separately. The integration branches are verification builds only. The results are tied to this rehearsal.
+The combined build of 32 code, QA and tools PRs uses Linux 6.12.120 on main `849806e5`. [Final CI](https://github.com/PimpMySP16/newkernel/actions/runs/50522347405) uses commit `09de4b0b`, tree `f61cd84c30000f1ec671c55fcc54f99f1b2cb64f`. #64 carries these notes separately. The integration branches are verification builds only. The results are tied to this rehearsal.
 
-Two earlier CI builds passed artifact certification and QEMU smoke. [Idle dynticks](https://github.com/labestiaroot/newkernel/actions/runs/50519127997) used tree `cf2b815b`, base `61d67abd` and #40 at `3eecc119`. [GPU gating](https://github.com/labestiaroot/newkernel/actions/runs/50521440689) added #36 from main with the refreshed #40, tree `78477ee4`. The difference from the latter to the final build is patch 0019 and the two optional shutdown test files.
+Two earlier CI builds passed artifact certification and QEMU smoke. [Idle dynticks](https://github.com/PimpMySP16/newkernel/actions/runs/50519127997) used tree `cf2b815b`, base `61d67abd` and #40 at `3eecc119`. [GPU gating](https://github.com/PimpMySP16/newkernel/actions/runs/50521440689) added #36 from main with the refreshed #40, tree `78477ee4`. The difference from the latter to the final build is patch 0019 and the two optional shutdown test files.
 
 * Use the rows below in numerical order for a three-way rehearsal, retaining parent ancestry. Each row combined locally without a manual edit. The resulting series applied all 38 patches at zero fuzz. Earlier layouts collided at the end of the series and moving 0029 ahead of 0025 failed on cyclic validation. Keep those dependencies even when cherry-picking.
 * #40 retains the SPI CS-per-word, MMDC and PU patches. Place 0019 ahead of 0021. #65 has its own insertion point. #48 stages the IRQ tool alongside the keeper and splash. The optional route runs after the stage 3 mount check, before app and plain startup diverge. The boot flag is absent by default.
@@ -125,7 +125,7 @@ Main #36 reactivates the three GPU nodes and enables PU domain gating. In `drive
 
 ## Final combined image
 
-[CI 50522347405](https://github.com/labestiaroot/newkernel/actions/runs/50522347405) passed the ARM kernel, loader, both sanitizer jobs, artifact certification, QEMU smoke and gate. The dispatched workflow skips repository tests. Locally all 179 tests passed, along with clean-room, link and version checks. The 38 patches replayed without fuzz on the pinned 6.12.120 archive. Of 27 touched paths, only the GPC driver differed from the previous rehearsal. The optional SDMA and shutdown harnesses passed on the freshly patched sources in both native Linux and ARM32 QEMU.
+[CI 50522347405](https://github.com/PimpMySP16/newkernel/actions/runs/50522347405) passed the ARM kernel, loader, both sanitizer jobs, artifact certification, QEMU smoke and gate. The dispatched workflow skips repository tests. Locally all 179 tests passed, along with clean-room, link and version checks. The 38 patches replayed without fuzz on the pinned 6.12.120 archive. Of 27 touched paths, only the GPC driver differed from the previous rehearsal. The optional SDMA and shutdown harnesses passed on the freshly patched sources in both native Linux and ARM32 QEMU.
 
 Appended image SHA-256 `3da9e49009ae9cab0db004f6fc5dfeb6a5168b4aef297992f1efb860aa451b48`. Its 43,568-byte DTB matches the independent build. The eight completed CPU 2 control boots followed BAAB ABBA again. Same setup as above, 360 individual observations per cell, p99 / maximum in ms. Compare within this batch. The host was shared and load varied across boots.
 
@@ -182,35 +182,35 @@ These seven additional hangs are distinct from the seven in the original 42 wind
 
 | PR | Head | Base | Scope and dependencies |
 |---|---|---|---|
-| [#40](https://github.com/labestiaroot/newkernel/pull/40) | `0ac4a9eb` | main | Cyclic ownership and PCM arithmetic. Retain 0025 before 0029. |
-| [#41](https://github.com/labestiaroot/newkernel/pull/41) | `f3d4cb77` | main | Clock geometry, early static keys and threaded IRQ setup. |
-| [#42](https://github.com/labestiaroot/newkernel/pull/42) | `2894f7e9` | #40 | Read-only FIFO faults and cached progress for five streams. |
-| [#43](https://github.com/labestiaroot/newkernel/pull/43) | `e43dd958` | #40 | SDMA channel-zero setup and failed starts. Recheck firmware failure on target. |
-| [#44](https://github.com/labestiaroot/newkernel/pull/44) | `322fa5cc` | main | Auxiliary SPI and UART PIO. Budget CPU time alongside the panel. |
-| [#46](https://github.com/labestiaroot/newkernel/pull/46) | `66333e62` | main | Locked cookie handoff and active transfer lookup. See #69. |
-| [#48](https://github.com/labestiaroot/newkernel/pull/48) | `f9aacb59` | main | Optional IRQ trial with readback and rollback. No routing default change. |
-| [#49](https://github.com/labestiaroot/newkernel/pull/49) | `e22d031f` | #40 | Confirmed SSI stop timestamp. Review with #52 and #54. |
-| [#51](https://github.com/labestiaroot/newkernel/pull/51) | `2a5a8fa5` | main | Duplex trigger serialization. Strict TX prefill remains opt-in. |
-| [#52](https://github.com/labestiaroot/newkernel/pull/52) | `428aa44a` | #49 | Fairness on a reasserted, still-running SSI interrupt. Verify delivery on silicon. |
-| [#53](https://github.com/labestiaroot/newkernel/pull/53) | `a4249a98` | main | Reject RCU stall and grace-period failures throughout the smoke log. |
-| [#54](https://github.com/labestiaroot/newkernel/pull/54) | `6943fc45` | #52 | Absolute stop deadline. Preserve the full one-BD drain across early wakeups. |
-| [#55](https://github.com/labestiaroot/newkernel/pull/55) | `1c8790fd` | main | ARM stop-machine hint. No change to ordinary audio IRQ execution. |
-| [#56](https://github.com/labestiaroot/newkernel/pull/56) | `b14a46ff` | main | Invalidate stale objects after a patch is removed. |
-| [#57](https://github.com/labestiaroot/newkernel/pull/57) | `1eaaa7da` | main | ARM secondary stop IPI hint. Keep shutdown timeout and warning. |
-| [#58](https://github.com/labestiaroot/newkernel/pull/58) | `68a06d2c` | main | Unbound cleanup. Pair with #60. Restart tail remains a gate. |
-| [#59](https://github.com/labestiaroot/newkernel/pull/59) | `b6afea9b` | main | Validate paired timer deltas and identify new peaks. |
-| [#60](https://github.com/labestiaroot/newkernel/pull/60) | `9630b130` | main | Explicit unbound mask in DT and launcher. Check caller-supplied overrides. |
-| [#61](https://github.com/labestiaroot/newkernel/pull/61) | `1626bebf` | #54 | Optional two-period ring. Keep off pending continuity and tail checks. |
-| [#62](https://github.com/labestiaroot/newkernel/pull/62) | `8920310a` | #40 | DMA ordering at cyclic ownership handoff. Verify wrap under load. |
-| [#63](https://github.com/labestiaroot/newkernel/pull/63) | `e5177c58` | main | Five-stream restart, workqueue and reopen guest harness. |
-| [#65](https://github.com/labestiaroot/newkernel/pull/65) | `e05b5a14` | main | Temperature sensor runtime PM cleanup. See #67. |
-| [#66](https://github.com/labestiaroot/newkernel/pull/66) | `e1348b55` | #40 | ALSA callback arithmetic and listener checks. See #69. |
-| [#67](https://github.com/labestiaroot/newkernel/pull/67) | `add15332` | main | Thermal callback and probe cleanup harness. |
-| [#68](https://github.com/labestiaroot/newkernel/pull/68) | `b6411f7c` | #61 | Optional retained-ring local timer. Keep off. |
-| [#69](https://github.com/labestiaroot/newkernel/pull/69) | `ab1c1e70` | main | PCM wakeups, geometry, cookie handoff and routing harnesses. |
-| [#70](https://github.com/labestiaroot/newkernel/pull/70) | `2af74daa` | #66 | Validate position conversion against current frame and buffer geometry. |
-| [#71](https://github.com/labestiaroot/newkernel/pull/71) | `54d655fe` | main | On-demand thermal margins and cooling bindings. |
-| [#72](https://github.com/labestiaroot/newkernel/pull/72) | `c1715652` | #71 | Malformed and ambiguous sensor cases for #71. |
-| [#76](https://github.com/labestiaroot/newkernel/pull/76) | `bad9fca0` | main | Controller routing updates and unchanged ownership writes. See #69. |
-| [#77](https://github.com/labestiaroot/newkernel/pull/77) | `71e5a04e` | main | PU power-down setup and completion errors. Check delayed isolation before hardware use. |
-| [#78](https://github.com/labestiaroot/newkernel/pull/78) | `7a070a3f` | main | Simulate shutdown failures, with and without statistics. Run on #77. |
+| [#40](https://github.com/PimpMySP16/newkernel/pull/40) | `0ac4a9eb` | main | Cyclic ownership and PCM arithmetic. Retain 0025 before 0029. |
+| [#41](https://github.com/PimpMySP16/newkernel/pull/41) | `f3d4cb77` | main | Clock geometry, early static keys and threaded IRQ setup. |
+| [#42](https://github.com/PimpMySP16/newkernel/pull/42) | `2894f7e9` | #40 | Read-only FIFO faults and cached progress for five streams. |
+| [#43](https://github.com/PimpMySP16/newkernel/pull/43) | `e43dd958` | #40 | SDMA channel-zero setup and failed starts. Recheck firmware failure on target. |
+| [#44](https://github.com/PimpMySP16/newkernel/pull/44) | `322fa5cc` | main | Auxiliary SPI and UART PIO. Budget CPU time alongside the panel. |
+| [#46](https://github.com/PimpMySP16/newkernel/pull/46) | `66333e62` | main | Locked cookie handoff and active transfer lookup. See #69. |
+| [#48](https://github.com/PimpMySP16/newkernel/pull/48) | `f9aacb59` | main | Optional IRQ trial with readback and rollback. No routing default change. |
+| [#49](https://github.com/PimpMySP16/newkernel/pull/49) | `e22d031f` | #40 | Confirmed SSI stop timestamp. Review with #52 and #54. |
+| [#51](https://github.com/PimpMySP16/newkernel/pull/51) | `2a5a8fa5` | main | Duplex trigger serialization. Strict TX prefill remains opt-in. |
+| [#52](https://github.com/PimpMySP16/newkernel/pull/52) | `428aa44a` | #49 | Fairness on a reasserted, still-running SSI interrupt. Verify delivery on silicon. |
+| [#53](https://github.com/PimpMySP16/newkernel/pull/53) | `a4249a98` | main | Reject RCU stall and grace-period failures throughout the smoke log. |
+| [#54](https://github.com/PimpMySP16/newkernel/pull/54) | `6943fc45` | #52 | Absolute stop deadline. Preserve the full one-BD drain across early wakeups. |
+| [#55](https://github.com/PimpMySP16/newkernel/pull/55) | `1c8790fd` | main | ARM stop-machine hint. No change to ordinary audio IRQ execution. |
+| [#56](https://github.com/PimpMySP16/newkernel/pull/56) | `b14a46ff` | main | Invalidate stale objects after a patch is removed. |
+| [#57](https://github.com/PimpMySP16/newkernel/pull/57) | `1eaaa7da` | main | ARM secondary stop IPI hint. Keep shutdown timeout and warning. |
+| [#58](https://github.com/PimpMySP16/newkernel/pull/58) | `68a06d2c` | main | Unbound cleanup. Pair with #60. Restart tail remains a gate. |
+| [#59](https://github.com/PimpMySP16/newkernel/pull/59) | `b6afea9b` | main | Validate paired timer deltas and identify new peaks. |
+| [#60](https://github.com/PimpMySP16/newkernel/pull/60) | `9630b130` | main | Explicit unbound mask in DT and launcher. Check caller-supplied overrides. |
+| [#61](https://github.com/PimpMySP16/newkernel/pull/61) | `1626bebf` | #54 | Optional two-period ring. Keep off pending continuity and tail checks. |
+| [#62](https://github.com/PimpMySP16/newkernel/pull/62) | `8920310a` | #40 | DMA ordering at cyclic ownership handoff. Verify wrap under load. |
+| [#63](https://github.com/PimpMySP16/newkernel/pull/63) | `e5177c58` | main | Five-stream restart, workqueue and reopen guest harness. |
+| [#65](https://github.com/PimpMySP16/newkernel/pull/65) | `e05b5a14` | main | Temperature sensor runtime PM cleanup. See #67. |
+| [#66](https://github.com/PimpMySP16/newkernel/pull/66) | `e1348b55` | #40 | ALSA callback arithmetic and listener checks. See #69. |
+| [#67](https://github.com/PimpMySP16/newkernel/pull/67) | `add15332` | main | Thermal callback and probe cleanup harness. |
+| [#68](https://github.com/PimpMySP16/newkernel/pull/68) | `b6411f7c` | #61 | Optional retained-ring local timer. Keep off. |
+| [#69](https://github.com/PimpMySP16/newkernel/pull/69) | `ab1c1e70` | main | PCM wakeups, geometry, cookie handoff and routing harnesses. |
+| [#70](https://github.com/PimpMySP16/newkernel/pull/70) | `2af74daa` | #66 | Validate position conversion against current frame and buffer geometry. |
+| [#71](https://github.com/PimpMySP16/newkernel/pull/71) | `54d655fe` | main | On-demand thermal margins and cooling bindings. |
+| [#72](https://github.com/PimpMySP16/newkernel/pull/72) | `c1715652` | #71 | Malformed and ambiguous sensor cases for #71. |
+| [#76](https://github.com/PimpMySP16/newkernel/pull/76) | `bad9fca0` | main | Controller routing updates and unchanged ownership writes. See #69. |
+| [#77](https://github.com/PimpMySP16/newkernel/pull/77) | `71e5a04e` | main | PU power-down setup and completion errors. Check delayed isolation before hardware use. |
+| [#78](https://github.com/PimpMySP16/newkernel/pull/78) | `7a070a3f` | main | Simulate shutdown failures, with and without statistics. Run on #77. |

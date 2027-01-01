@@ -5,7 +5,7 @@ type: roadmap
 version: "1.3.0"
 status: active
 date: "2026-12-17"
-repository: "labestiaroot/newkernel"
+repository: "PimpMySP16/newkernel"
 audience:
   - Tristantinus (Ember16 / sp16-app)
   - hdslave (DriftOS)
@@ -66,7 +66,7 @@ This pillar defines (A) that shared Mainline-6.12-only userspace layer that lets
 | App (canonical name) | Codebase reality | How it consumes `sp16-hal` on Mainline `6.12` |
 | :--- | :--- | :--- |
 | **SP16:LIVE** (`labestiaroot/livesp16`) | C++20 standalone multi-rack performance OS, DSP & CLAP host (`0% JUCE`) | Links `libsp16_hal.a` directly and uses optional `sp16::hal::*` C++20 RAII wrappers where ergonomic |
-| **DriftOS** (`hdslave/DriftOS`) | Modular C++ open-source sampler & groovebox with `src/hal/` + `src/platform/` (plus `hdslave/sp16plugins` CLAP standard & `hdslave/DriftNet`) | Backs its `src/hal/` / `src/platform/` layer with `libsp16_hal.a` or the `sp16::hal::*` C++20 wrappers |
+| **DriftOS** (`hdslave/DriftOS`) | Modular C++ open-source sampler & groovebox with `src/hal/` + `src/platform/` (plus `PimpMySP16/sp16plugins` CLAP standard & `hdslave/DriftNet`) | Backs its `src/hal/` / `src/platform/` layer with `libsp16_hal.a` or the `sp16::hal::*` C++20 wrappers |
 | **Ember16 / sp16-app** (`Tristantinus/sp16-app`) | Ultra-lean pure-C application (`src/audio.c`, `panel.c`, `touchcal.c`, `gpufb.c`, `gles.c`, `midi_in.c`, `midi_out.c`, `threads.c`) | Links `libsp16_hal.a` directly with **zero C++ runtime overhead** and keeps a pure-C build |
 
 **Result:** one hardware contract, one safety policy, three apps, one kernel target (Mainline Linux `6.12`).
