@@ -1,6 +1,6 @@
 # Testing methods and tools
 
-How we measured, how we drove the unit remotely, and the traps in the tools. Scripts for the audio measurements are in [#25](https://github.com/labestiaroot/newkernel/pull/25) (`docs/evidence/audio-cpu-2026-12-18/scripts/` on that branch). Labels are explained in the [README](./README.md).
+How we measured, how we drove the unit remotely, and the traps in the tools. Scripts for the audio measurements are in [#25](https://github.com/PimpMySP16/newkernel/pull/25) (`docs/evidence/audio-cpu-2026-12-18/scripts/` on that branch). Labels are explained in the [README](./README.md).
 
 ## 1. Measuring CPU
 
@@ -12,7 +12,7 @@ How we measured, how we drove the unit remotely, and the traps in the tools. Scr
 | **Static engine bench**: render the project back to back on one core, no ALSA or UI | User-code speed of a kernel, isolated | The project's samples must load: on 6.12, bind the eMMC where the project paths expect it. Check "0 missing samples" in the output before trusting a number. |
 | **Syscall micro-bench**: minimum per call over batches of 100, pinned per core | Syscall and clock cost per core | Use the minimum, not the mean (preemption only adds). |
 | **Whole chip**: two `/proc/stat` snapshots 20 s apart | Per-CPU and total busy % | - |
-| **`perf`** | `cpu-clock` sampling works with the unit's own old `perf` on 6.12 | That `perf` cannot open the hardware counters on 6.12; and without [#33](https://github.com/labestiaroot/newkernel/pull/33) the PMU only counts on CPU 0. |
+| **`perf`** | `cpu-clock` sampling works with the unit's own old `perf` on 6.12 | That `perf` cannot open the hardware counters on 6.12; and without [#33](https://github.com/PimpMySP16/newkernel/pull/33) the PMU only counts on CPU 0. |
 
 Compare kernels over **at least two boots per arm**: stock varies about 25 µs per block between app starts, 6.12 about 7-10 µs.
 

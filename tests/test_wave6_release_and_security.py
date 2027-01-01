@@ -671,7 +671,7 @@ class TestWave6NativeAutoMergeAndWorkflowHygiene(unittest.TestCase):
             github, dict, "craftsman.config.json must declare a github mapping"
         )
         self.assertEqual(github.get("visibility"), "public")
-        self.assertEqual(github.get("repo"), "labestiaroot/newkernel")
+        self.assertEqual(github.get("repo"), "PimpMySP16/newkernel")
 
     def test_codeowners_is_absent_to_avoid_review_noise(self) -> None:
         codeowners = REPO_ROOT / ".github" / "CODEOWNERS"

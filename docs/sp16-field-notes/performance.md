@@ -1,6 +1,6 @@
 # Performance
 
-The audio-thread comparison, with every build, image, method and raw file, is in [#25](https://github.com/labestiaroot/newkernel/pull/25) (`docs/AUDIO_CPU_EVIDENCE.md` on that branch). This file gives the conclusions and the kernel-side lessons, and links there for numbers. Labels are explained in the [README](./README.md).
+The audio-thread comparison, with every build, image, method and raw file, is in [#25](https://github.com/PimpMySP16/newkernel/pull/25) (`docs/AUDIO_CPU_EVIDENCE.md` on that branch). This file gives the conclusions and the kernel-side lessons, and links there for numbers. Labels are explained in the [README](./README.md).
 
 **Units.** The application renders 64-frame blocks at 44.1 kHz, so one block is 1451.25 µs. "µs per block" is the audio thread's CPU time per block. Stock's boot-to-boot spread is about 25 µs, 6.12's about 7-10 µs: smaller differences between single boots are not established.
 
@@ -17,7 +17,7 @@ The audio-thread comparison, with every build, image, method and raw file, is in
 | Fact | How we know | Date |
 | :--- | :--- | :--- |
 | Null syscall: **263 ns on stock**, **1837 ns** on the `nohz_full` core and 753 ns on the other cores of 6.12 with `NO_HZ_FULL`, **467-470 ns** on 6.12 with `NO_HZ_IDLE`. `clock_gettime(MONOTONIC)`: 627 / 2350 / 1253 / 980 ns. Full table in #25 section 4.6. | measured (minimum per call over batches, two boots per image within 2 %) | 2026-12-18 |
-| `NO_HZ_FULL` compiles context tracking into **every syscall on every core**, not just the `nohz_full` one. That is why the other cores also pay. [#31](https://github.com/labestiaroot/newkernel/pull/31) drops it (`NO_HZ_IDLE`). | 6.12 src + measured | 2026-12-18 |
+| `NO_HZ_FULL` compiles context tracking into **every syscall on every core**, not just the `nohz_full` one. That is why the other cores also pay. [#31](https://github.com/PimpMySP16/newkernel/pull/31) drops it (`NO_HZ_IDLE`). | 6.12 src + measured | 2026-12-18 |
 | On 6.12 the i.MX6 GPT clocksource offers no vDSO clock, so every `clock_gettime` is a real syscall (on stock 3.0 too). | 6.12 src + measured | 2026-12-18 |
 | **Per-block syscalls matter.** The application made about 22 clock reads and 10 ALSA ioctls per block on stock (about 17.6 clock reads on 6.12). Cutting them to 9 clock reads and 6 ioctls (one clock read per block, one raw ioctl per PCM transfer) was one of the biggest wins on both kernels. | measured | 2026-12-18 |
 | **`HZ_1000` was worse** than `HZ_100`: 784.6 vs 763.7 µs per block, whole chip 36.4 vs 34.7 % busy. `main` moved from 1000 to 250 (driver review F59), which goes the same way; 250 against 100 is not measured yet. | measured (single run per image) | 2026-12-18 |
@@ -28,14 +28,14 @@ The audio-thread comparison, with every build, image, method and raw file, is in
 | :--- | :--- | :--- |
 | Turning off `RSEQ`, `STACKPROTECTOR`, `VMAP_STACK`, stack zeroing, `HARDEN_BRANCH_PREDICTOR`, `HARDEN_BRANCH_HISTORY` and `ARM_PAN`: 764 → 742 µs per block raw (about 15 µs net of the profiler's own cost), whole chip 34.7 → 32.8 %. | measured (single run per image) | 2026-12-18 |
 | Most of the `ARM_PAN` part of that gain was the profiler's own clock reads getting cheaper, not the audio code (a run without the `ARM_PAN` change gave the same net figure). | measured | 2026-12-18 |
-| This removes exploit hardening that stock 3.0 never had. It is a maintainer decision, kept apart in [#32](https://github.com/labestiaroot/newkernel/pull/32). `main` already has the two `HARDEN_BRANCH_*` options off (#24). | - | 2026-12-18 |
+| This removes exploit hardening that stock 3.0 never had. It is a maintainer decision, kept apart in [#32](https://github.com/PimpMySP16/newkernel/pull/32). `main` already has the two `HARDEN_BRANCH_*` options off (#24). | - | 2026-12-18 |
 
 ## 4. Caches, DDR, counters
 
 | Fact | How we know | Date |
 | :--- | :--- | :--- |
 | PL310 L2: stock leaves `AUX_CTRL = 0x36070000`; 6.12's DTS gives `0x76470001` (shared override, early BRESP off, full-line-zero off, prefetch offset and double linefill set). An image with stock's L2 settings gave **no gain** and slower streaming in the memory loops. **Keep the mainline L2 settings.** (The one engine-bench arm with stock L2 alone ran without samples and is invalid; see [`mistakes.md`](./mistakes.md).) | stock regs + measured | 2026-12-18 |
-| MMDC DDR power saving: stock leaves `MAPSR.PSD = 1` (`MAPSR` = 0x1067), 6.12's driver clears it (0x1046). Toggling it made **no measurable audio difference**; [#33](https://github.com/labestiaroot/newkernel/pull/33) keeps it as stock only to match. | stock regs + measured | 2026-12-18 |
+| MMDC DDR power saving: stock leaves `MAPSR.PSD = 1` (`MAPSR` = 0x1067), 6.12's driver clears it (0x1046). Toggling it made **no measurable audio difference**; [#33](https://github.com/PimpMySP16/newkernel/pull/33) keeps it as stock only to match. | stock regs + measured | 2026-12-18 |
 | The i.MX6Q wires all four cores' PMU interrupts into **one** SPI (94). With one interrupt and no `interrupt-affinity`, the PMU belongs to CPU 0 only and `perf stat` on threads on cores 1-3 reads `<not counted>`. Without the interrupt, counting works on every core (sampling on hardware events does not). #33. | 6.12 src + measured | 2026-12-18 |
 | The stock unit's own `perf` (a 3.0-era build) runs on 6.12 for `cpu-clock` sampling but **cannot open the hardware counters**. Use a 6.12-built `perf`. | measured | 2026-12-18 |
 

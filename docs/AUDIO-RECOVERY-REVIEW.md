@@ -4,9 +4,9 @@
 
 ## What changed
 
-* [#79](https://github.com/labestiaroot/newkernel/pull/79) trials ARM static branches. Dynamic tracing changes can stop all CPUs. Configure tracing outside the audio interval.
-* [#80](https://github.com/labestiaroot/newkernel/pull/80) isolates the exhausted-retry case in a cold function and exposes its timestamps. The warning, recovery policy, watchdog and RCU checks remain in place.
-* [#81](https://github.com/labestiaroot/newkernel/pull/81) separates immediate and delayed capture restart from an idle sleep with the endpoints still prepared. It also supports serialized four-CPU boot and a disposable SabreLite private-timer clock control.
+* [#79](https://github.com/PimpMySP16/newkernel/pull/79) trials ARM static branches. Dynamic tracing changes can stop all CPUs. Configure tracing outside the audio interval.
+* [#80](https://github.com/PimpMySP16/newkernel/pull/80) isolates the exhausted-retry case in a cold function and exposes its timestamps. The warning, recovery policy, watchdog and RCU checks remain in place.
+* [#81](https://github.com/PimpMySP16/newkernel/pull/81) separates immediate and delayed capture restart from an idle sleep with the endpoints still prepared. It also supports serialized four-CPU boot and a disposable SabreLite private-timer clock control.
 
 The first ARM and timer branches began against `26d46c38`. The restart test changes use `87ee4236`, which also changed board GPIO handling and the DTB. Keep each image paired with its own DTB. The proposals do not change the SP-16 clock, enable ring caching, force a worker onto the audio CPU or shorten the SDMA drain.
 
@@ -102,13 +102,13 @@ The jump table also costs space. Text size alone cannot predict the DSP gain. Re
 
 ### Corrected ARM boot
 
-[CI run 50527825328](https://github.com/labestiaroot/newkernel/actions/runs/50527825328) checked out `38356cb4` with parents `87ee4236` and `8ee35efb`. The corrected image was `fec3253d25d8663e3fec0b726596c7f094518e6c48f2fe12c294b1202e828995`. Its 43,891-byte DTB matched the independent build of the GPIO revision. The earlier 43,568-byte DTB belongs with the earlier baseline.
+[CI run 50527825328](https://github.com/PimpMySP16/newkernel/actions/runs/50527825328) checked out `38356cb4` with parents `87ee4236` and `8ee35efb`. The corrected image was `fec3253d25d8663e3fec0b726596c7f094518e6c48f2fe12c294b1202e828995`. Its 43,891-byte DTB matched the independent build of the GPIO revision. The earlier 43,568-byte DTB belongs with the earlier baseline.
 
 Both normal and serialized boots confirmed jump labels enabled, threaded SDMA and all three SSI IRQs, unbound mask 0x7 and the watchdog covering 0–3. Each enabled and disabled the timer expiry trace eight times before 720 measurements. Neither window added a hang. The ordinary boot already had two CPU 0 hangs. The serialized boot, 180-cycle serialized #81 restart test and both CI smoke boots completed. The corrected image showed `patch_text` at 0x8010e2e4, `hrtimer_interrupt` at 0x801bdfa4, `multi_cpu_stop` at 0x801ed624 and the SDMA termination worker at 0x805b9280.
 
 The separate CPU 2 grouped maximum was still 128.981 ms in one 180-cycle ordinary run. It was 28.502 ms in another with the 100 MHz guest declaration. Neither result isolates the effect of jump labels. The three CPU 3 reopen stages recorded 480 SDMA retirement starts off CPU 3, zero on it.
 
-The [smoke regression check](https://github.com/labestiaroot/newkernel/pull/82) exercises forced IRQ setup directly. The first image timed out with the warning retained. The main image passed twice. An additional test of passing both an appended image and an explicit DTB uncovered a second harness issue. If the appended tree wins, the kernel loses the smoke and framebuffer flags and stalls on emulated display work. Check the effective command line before interpreting a timeout.
+The [smoke regression check](https://github.com/PimpMySP16/newkernel/pull/82) exercises forced IRQ setup directly. The first image timed out with the warning retained. The main image passed twice. An additional test of passing both an appended image and an explicit DTB uncovered a second harness issue. If the appended tree wins, the kernel loses the smoke and framebuffer flags and stalls on emulated display work. Check the effective command line before interpreting a timeout.
 
 ## Which part of the wait is expensive?
 
@@ -133,7 +133,7 @@ Immediate SSI3 PREPARE maxima were 1.964 / 1.726 / 1.727 / 3.279 ms, 180 cycles 
 
 ## SDMA worker dispatch
 
-[PR #83](https://github.com/labestiaroot/newkernel/pull/83) at `f48d91d5` on `fee0cfcb`, image `e6c030ec`, adds an optional high-priority unbound queue for SP-16 SSI SP retirement. The same queue handles final release. It uses normal scheduler priority with an elevated nice priority, independent of the FIFO IRQ threads. Check for the activation log and the queue name in the trace. A successful parameter read alone cannot identify a fallback. Keep the option off by default.
+[PR #83](https://github.com/PimpMySP16/newkernel/pull/83) at `f48d91d5` on `fee0cfcb`, image `e6c030ec`, adds an optional high-priority unbound queue for SP-16 SSI SP retirement. The same queue handles final release. It uses normal scheduler priority with an elevated nice priority, independent of the FIFO IRQ threads. Check for the activation log and the queue name in the trace. A successful parameter read alone cannot identify a fallback. Keep the option off by default.
 
 The worker snapshots the retired list and confirmed stop timestamp under the channel lock. A later stop must not shorten a new batch's wait. After the drain, the IRQ barrier protects callbacks that were outside the lock. The default SP-16 path uses the shared unbound queue. The optional queue preserves concurrency across channels. In both cases the mask excludes CPU 3.
 
@@ -156,11 +156,11 @@ A separate untraced run of the #81 probe in the same order without the competing
 
 ## Retained SSI deadline
 
-[PR #84](https://github.com/labestiaroot/newkernel/pull/84) at `f1a06ad2`, image `820b72c2`, requests no extra timer slack in the caller synchronizing a confirmed retained ring. This path requires the existing opt-in cache. Keep the absolute deadline 1 ms after the confirmed stop, loop after early wakeups and synchronize the IRQ before reuse. Leave the worker's 100 µs slack and the conservative unconfirmed-stop path alone.
+[PR #84](https://github.com/PimpMySP16/newkernel/pull/84) at `f1a06ad2`, image `820b72c2`, requests no extra timer slack in the caller synchronizing a confirmed retained ring. This path requires the existing opt-in cache. Keep the absolute deadline 1 ms after the confirmed stop, loop after early wakeups and synchronize the IRQ before reuse. Leave the worker's 100 µs slack and the conservative unconfirmed-stop path alone.
 
 Use `timer:hrtimer_start` on the monotonic clock. Select absolute `hrtimer_wakeup` starts in the control thread during grouped and immediate PREPARE. Subtract softexpires from expires. Exclude setup before the first DROP. In the control trace 360/360 matched arms offered 100 µs. All 361 arms on the candidate and 360 in a separate pinned run offered zero. One grouped PREPARE armed twice. All 721 soft deadlines were at least 1 ms after the beginning of DROP. The 14 other absolute timer starts in each of these three captures retained their original 100 µs slack. This checks the requested interval. Only hardware can check the physical stop and drain.
 
-For the untraced comparison use the #81 probe with `--cpu 2 --capture-gap --restarts 180 --twd-100mhz --ring-cache`. Control image `4d5307e0` came from [run 50526509677](https://github.com/labestiaroot/newkernel/actions/runs/50526509677), test merge `f2b27735`, matching the `fee0cfcb` tree. Candidate from [run 50529006850](https://github.com/labestiaroot/newkernel/actions/runs/50529006850). Both use the 43,891-byte DTB. Each row is a separate boot in run order. Times cover five-stream DROP through START, in guest milliseconds.
+For the untraced comparison use the #81 probe with `--cpu 2 --capture-gap --restarts 180 --twd-100mhz --ring-cache`. Control image `4d5307e0` came from [run 50526509677](https://github.com/PimpMySP16/newkernel/actions/runs/50526509677), test merge `f2b27735`, matching the `fee0cfcb` tree. Candidate from [run 50529006850](https://github.com/PimpMySP16/newkernel/actions/runs/50529006850). Both use the 43,891-byte DTB. Each row is a separate boot in run order. Times cover five-stream DROP through START, in guest milliseconds.
 
 | Image | Median | P99 | Max | New CPU 2 hangs in subsequent capture and sleep windows |
 |---|---:|---:|---:|---:|
@@ -183,7 +183,7 @@ On the same candidate, keep the controller on CPU 2 and place only the competing
 
 ## Integration and remaining gates
 
-The [CI rehearsal](https://github.com/labestiaroot/newkernel/actions/runs/50529750414) combines the six proposed heads over `fee0cfcb`. The test commit is `ff8379e2`, tree `dad2782a`. It has no independent source changes. The order was #79, #80, #81, #82, #83, #84. Each of the ten changed files matched the local integration checkout. Recheck the tree and the protection settings if the base moves.
+The [CI rehearsal](https://github.com/PimpMySP16/newkernel/actions/runs/50529750414) combines the six proposed heads over `fee0cfcb`. The test commit is `ff8379e2`, tree `dad2782a`. It has no independent source changes. The order was #79, #80, #81, #82, #83, #84. Each of the ten changed files matched the local integration checkout. Recheck the tree and the protection settings if the base moves.
 
 * All 43 entries applied to clean Linux 6.12.120 with zero fuzz. A local ARM build compiled the time and timer code, jump labels and text patching, ARM setup and SMP, SDMA, GPIO, IRQ management, workqueues, private timer and ALSA DMAengine objects. The resulting DTB matched an independent build, 43,891 bytes, SHA-256 `c032ef218411ab4879e43ff877ed062a2caca8f4270d469b4a35ad03b5ec3310`.
 * The combined local suite passed 184 tests, including the #82 early boot checks. On the corrected #79 image, appended alone, raw with explicit DTB and appended with an explicit override all reached the smoke marker. Both ways of booting an appended image passed on the separate #82 image `3d8c9d4c` as well.
@@ -199,7 +199,7 @@ Three four-CPU boots each completed 720 measurements, with no new timer hangs in
 
 ### USB audio integration
 
-While the first combined kernel built, [#47](https://github.com/labestiaroot/newkernel/pull/47) changed the board tree and enabled USB-B audio on `ad79816a`. The [second rehearsal](https://github.com/labestiaroot/newkernel/actions/runs/50532177876) combines exactly the same six heads with that base at `bbb44cd1`, tree `f9588583`. Keep the earlier DTB and symbol addresses with the first image.
+While the first combined kernel built, [#47](https://github.com/PimpMySP16/newkernel/pull/47) changed the board tree and enabled USB-B audio on `ad79816a`. The [second rehearsal](https://github.com/PimpMySP16/newkernel/actions/runs/50532177876) combines exactly the same six heads with that base at `bbb44cd1`, tree `f9588583`. Keep the earlier DTB and symbol addresses with the first image.
 
 * Patch 0050 raises the gadget PCM buffer and period ceilings. Confirm the negotiated sizes separately. A 40-channel packed 24-bit stream uses 120 bytes per frame. At 44.1 kHz a 64-frame period lasts 1.451 ms and a full 256 KiB buffer could represent about 49.5 ms. The maximum is not the measured delay.
 * Patch 0051 lets the playback channel count differ from a bitmask. Check endpoint bandwidth, sample width, alternate settings, channel order, packetization and PCM negotiation together when using the extended count.
@@ -211,7 +211,7 @@ Three additional split runs each completed 720 measurements without a new hang o
 
 ### USB playback packet cost
 
-[PR #85](https://github.com/labestiaroot/newkernel/pull/85) at `7487c3ef` targets `drivers/usb/gadget/function/u_audio.c` lines 193–237. Each playback completion computes the base packet, handles the endpoint cap and adds a scaled fractional byte count. Previously a second pair of divisions converted the accumulator back to bytes just to test for an extra frame. For nonnegative residue R, positive service rate I and frame size F, the integer test floor(floor(R / I) / 1,000,000) ≥ F is equivalent to R ≥ F × I × 1,000,000. The new comparison uses the same 64-bit threshold as subtraction. Starting from zero, each supported packet adds less than that threshold, so one subtraction suffices. At 1,020 bytes per frame and 8,000 intervals per second even twice the threshold fits in 64 bits. The check does not establish that a given channel layout fits the endpoint.
+[PR #85](https://github.com/PimpMySP16/newkernel/pull/85) at `7487c3ef` targets `drivers/usb/gadget/function/u_audio.c` lines 193–237. Each playback completion computes the base packet, handles the endpoint cap and adds a scaled fractional byte count. Previously a second pair of divisions converted the accumulator back to bytes just to test for an extra frame. For nonnegative residue R, positive service rate I and frame size F, the integer test floor(floor(R / I) / 1,000,000) ≥ F is equivalent to R ≥ F × I × 1,000,000. The new comparison uses the same 64-bit threshold as subtraction. Starting from zero, each supported packet adds less than that threshold, so one subtraction suffices. At 1,020 bytes per frame and 8,000 intervals per second even twice the threshold fits in 64 bits. The check does not establish that a given channel layout fits the endpoint.
 
 Matched ARM objects reduced `u_audio_iso_complete` from 988 to 868 bytes. Calls to each of `__aeabi_uidiv` and `__do_div64` have one relocation site instead of two. The compiler can choose different paths based on the value. The ring and period remainder operations remain. At an interval of 125 µs this branch can execute 8,000 times per second. The data path also copies audio and writes the endpoint FIFO a halfword at a time in `s1r72v27_udc.c` lines 3677–3695. The nominal 40-channel format above requires 2,646,000 halfword writes per second if filled that way. Measure FIFO access time and IRQ occupancy before changing the sequence or ordering.
 
@@ -219,7 +219,7 @@ A temporary arithmetic replay used the before and after playback packet blocks w
 
 ### All seven proposals
 
-The [47-patch build](https://github.com/labestiaroot/newkernel/actions/runs/50533084223) uses commit `d04da47a`, tree `6e43bf3b`, and includes #85. Appended image SHA-256 `9960aafcb691c9f6ad20fbb6e2e4b7e101440cbe978f148963a698a93841dfcf`. The DTB matched the USB-enabled build. The ALSA period entry was 0x80838598, the SSI handler 0x80894004 and the timer recovery helper 0x809dc67c. The SDMA and high-resolution interrupt entries were unchanged. The [period budget review](AUDIO-PERIOD-BUDGET.md) covers the steady-state measurement plan and the ALSA status ABI.
+The [47-patch build](https://github.com/PimpMySP16/newkernel/actions/runs/50533084223) uses commit `d04da47a`, tree `6e43bf3b`, and includes #85. Appended image SHA-256 `9960aafcb691c9f6ad20fbb6e2e4b7e101440cbe978f148963a698a93841dfcf`. The DTB matched the USB-enabled build. The ALSA period entry was 0x80838598, the SSI handler 0x80894004 and the timer recovery helper 0x809dc67c. The SDMA and high-resolution interrupt entries were unchanged. The [period budget review](AUDIO-PERIOD-BUDGET.md) covers the steady-state measurement plan and the ALSA status ABI.
 
 **Keep the restart gate open.** The ordinary worker path with the board timer declaration produced a 545.718 ms immediate SSI3 PREPARE on CPU 2 at index 37. DROP took 107 µs and the measured gap was 5 µs. Across the whole 545.830 ms interval the caller used 199 µs thread CPU and made one voluntary switch, with no recorded involuntary switch. The raw monotonic interval was 545.836 ms. All four timer hang deltas were zero. Only recovery and IRQ entry events were selected, so this sample cannot identify a particular delayed worker or wakeup. The long wait occurred without the USB controller present and without the opt-in queue or cache. Do not infer a USB regression from one observation.
 

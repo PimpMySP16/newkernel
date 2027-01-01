@@ -10,14 +10,14 @@ Start with main `dbe71075` and the 20 code proposals in the earlier [proposal in
 
 | Draft | Head | Parent | Purpose |
 | --- | --- | --- | --- |
-| [#65](https://github.com/labestiaroot/newkernel/pull/65) | `6eaefb07` | main | Return runtime PM references on failed temperature reads and invalid sensor data. Reject invalid trips before resuming. Correct probe failure cleanup. |
-| [#66](https://github.com/labestiaroot/newkernel/pull/66) | `a4837e4d` | #40 | Move byte geometry to cyclic setup and skip empty poll and async notifications. |
-| [#67](https://github.com/labestiaroot/newkernel/pull/67) | `add15332` | main | Exercise the temperature, mode and trip callbacks and probe cleanup using simulated register and power operations. |
-| [#68](https://github.com/labestiaroot/newkernel/pull/68) | `5073bc9f` | #61 | Try a caller-local timer for a retained SSI ring. Disabled by default. |
-| [#69](https://github.com/labestiaroot/newkernel/pull/69) | `c6ce17fc` | main | Check ALSA wakeups in an ARM guest and exercise the DMA PCM functions with a mock channel. |
-| [#70](https://github.com/labestiaroot/newkernel/pull/70) | `816d4855` | #66 | Validate the current frame width and use the current buffer length in the fast pointer calculation. |
-| [#71](https://github.com/labestiaroot/newkernel/pull/71) | `54d655fe` | main | Standalone thermal snapshot for live or captured sysfs. No boot or background work. |
-| [#72](https://github.com/labestiaroot/newkernel/pull/72) | `c1715652` | #71 | Verify trip margins and reject unavailable, ambiguous and malformed samples. |
+| [#65](https://github.com/PimpMySP16/newkernel/pull/65) | `6eaefb07` | main | Return runtime PM references on failed temperature reads and invalid sensor data. Reject invalid trips before resuming. Correct probe failure cleanup. |
+| [#66](https://github.com/PimpMySP16/newkernel/pull/66) | `a4837e4d` | #40 | Move byte geometry to cyclic setup and skip empty poll and async notifications. |
+| [#67](https://github.com/PimpMySP16/newkernel/pull/67) | `add15332` | main | Exercise the temperature, mode and trip callbacks and probe cleanup using simulated register and power operations. |
+| [#68](https://github.com/PimpMySP16/newkernel/pull/68) | `5073bc9f` | #61 | Try a caller-local timer for a retained SSI ring. Disabled by default. |
+| [#69](https://github.com/PimpMySP16/newkernel/pull/69) | `c6ce17fc` | main | Check ALSA wakeups in an ARM guest and exercise the DMA PCM functions with a mock channel. |
+| [#70](https://github.com/PimpMySP16/newkernel/pull/70) | `816d4855` | #66 | Validate the current frame width and use the current buffer length in the fast pointer calculation. |
+| [#71](https://github.com/PimpMySP16/newkernel/pull/71) | `54d655fe` | main | Standalone thermal snapshot for live or captured sysfs. No boot or background work. |
+| [#72](https://github.com/PimpMySP16/newkernel/pull/72) | `c1715652` | #71 | Verify trip margins and reject unavailable, ambiguous and malformed samples. |
 
 ## Kernel map and build checks
 
@@ -80,7 +80,7 @@ In a separate workqueue trace, 637 SDMA termination starts and ends split 210, 2
 
 ### Reconfiguration and fallback
 
-The [#63 harness](https://github.com/labestiaroot/newkernel/pull/63) at `e5177c58` ran with `--restarts 100 --reopen --check-workqueue`, once per setting, adding `--ring-cache` for the second boot. Between stages the guest closes and reopens all five PCMs at the next geometry. Both runs completed. Values are **maximum / p99 in ms** per stage. Counts cover the trace windows only.
+The [#63 harness](https://github.com/PimpMySP16/newkernel/pull/63) at `e5177c58` ran with `--restarts 100 --reopen --check-workqueue`, once per setting, adding `--ring-cache` for the second boot. Between stages the guest closes and reopens all five PCMs at the next geometry. Both runs completed. Values are **maximum / p99 in ms** per stage. Counts cover the trace windows only.
 
 | Periods | Retire | Reuse enabled | SDMA starts with retire / reuse enabled |
 | --- | ---: | ---: | ---: |
@@ -120,7 +120,7 @@ In `drivers/thermal/imx_thermal.c` the enabled zone keeps the sensor clock avail
 * The #67 host experiment failed on the original unfinished sample, read error and rejected trip. All five callback cases passed with #65 applied, including 64 successive unfinished samples, a failed resume, rising and falling alarms and a valid trip update. Four more cases compiled the unchanged probe tail from runtime PM activation. Initial resume failure, an injected zone enable failure, IRQ registration failure and successful enable then disable all passed. The original driver also failed the resume and IRQ cleanup cases. The nine tests use simulated register, thermal core and PM operations. They exclude earlier hardware setup and asynchronous races.
 * The framework may disable a failing zone after repeated hard errors. Check that the zone remains enabled and continues to deliver valid readings. Missing monitoring is a failed qualification. No reduction in board temperature or current can be inferred from balanced references.
 
-The [snapshot utility](https://github.com/labestiaroot/newkernel/blob/54d655fe5a7bec3fde53a80cae9c936014da0bc9/tools/sp16-thermal-snapshot.sh) runs on demand outside the audio path. It reads live sysfs or a supplied capture root. It prints signed margins in millidegrees Celsius and counts passive bindings. Exit 0 means below passive at that instant, 1 indicates a crossed threshold and 2 means the sample is unavailable or invalid. This is a single reading through the normal driver interface. No sampling loop runs at boot. Nine behavioral tests passed under Linux sh and ARM BusyBox ash, including ambiguous attributes, invalid readings and duplicate zones. The guest rejected missing calibration data at probe and the utility returned 2. A real alarm transition, cooling response and thermal soak remain unverified.
+The [snapshot utility](https://github.com/PimpMySP16/newkernel/blob/54d655fe5a7bec3fde53a80cae9c936014da0bc9/tools/sp16-thermal-snapshot.sh) runs on demand outside the audio path. It reads live sysfs or a supplied capture root. It prints signed margins in millidegrees Celsius and counts passive bindings. Exit 0 means below passive at that instant, 1 indicates a crossed threshold and 2 means the sample is unavailable or invalid. This is a single reading through the normal driver interface. No sampling loop runs at boot. Nine behavioral tests passed under Linux sh and ARM BusyBox ash, including ambiguous attributes, invalid readings and duplicate zones. The guest rejected missing calibration data at probe and the utility returned 2. A real alarm transition, cooling response and thermal soak remain unverified.
 
 ## Remaining checks before landing
 

@@ -21,7 +21,7 @@ code_anchors:
 
 # TORAIZ SP-16 `newkernel` Architecture Atlas (`v1.0.0`)
 
-> **Repository Baseline:** `labestiaroot/newkernel` (`main` @ `181317d`, PR #11 merge of `e229c32b2ff8714ede894dd43b6c7277682564ad`, tag `v1.0.0`, `GPL-2.0-only`, `INV-FW-03` Clean-Room)  
+> **Repository Baseline:** `PimpMySP16/newkernel` (`main` @ `181317d`, PR #11 merge of `e229c32b2ff8714ede894dd43b6c7277682564ad`, tag `v1.0.0`, `GPL-2.0-only`, `INV-FW-03` Clean-Room)\
 > **Target Silicon:** Pioneer DJ TORAIZ SP-16 (`DWX3864 MAIN ASSY`, NXP `MCIMX6Q5EYM10AD` i.MX6Quad `rev 1.5 / TO1.5`, `1 GiB` DDR3 `0x10000000..0x4FFFFFFF`)  
 > **Stock Firmware Baseline:** `Linux 3.0.101-2790-gc248ed7 SMP preempt mod_unload modversions ARMv7` (`VMSPLIT_2G`, `PL310` L2, `galcore`, `bootmenu 1.3.0`)  
 > **Mainline Target:** `Linux 6.12.120` LTS (`ARMv7`, `imx_v7_defconfig` + `sp16.config`, `CWX4352` LVDS `imx-drm`, embedded `initramfs`; `etnaviv` deferred to Stage 5A)  

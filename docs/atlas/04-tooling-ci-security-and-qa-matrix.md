@@ -75,7 +75,7 @@ code_anchors:
 
 ### 3.2 Critical Release, Toolchain & Go-Public Findings `[ADJUDICATED-GAP]`
 
-- **`P0-01` (`INV-FW-03` Go-Public Blocker):** On GitHub `origin`, server-managed `refs/pull/1/head` (`a27a9ae564a3cc9122b5d655ce4db8b70c5a8f87`) keeps commit `9e76650f9301` reachable, containing `85` `host-user-path` leaks in committed Kbuild `.cmd` files (`loader/hello_probe/.hello_probe.*.cmd`). Because `refs/pull/*` survives force-pushing `main`, flipping `labestiaroot/newkernel` to `PUBLIC` exposes host paths immediately. **Fix:** Push clean `main` + tags to a new repository (`0` `refs/pull/*`) or have GitHub Support GC `refs/pull/1/head`.
+- **`P0-01` (`INV-FW-03` Go-Public Blocker):** On GitHub `origin`, server-managed `refs/pull/1/head` (`a27a9ae564a3cc9122b5d655ce4db8b70c5a8f87`) keeps commit `9e76650f9301` reachable, containing `85` `host-user-path` leaks in committed Kbuild `.cmd` files (`loader/hello_probe/.hello_probe.*.cmd`). Because `refs/pull/*` survives force-pushing `main`, flipping `PimpMySP16/newkernel` to `PUBLIC` exposes host paths immediately. **Fix:** Push clean `main` + tags to a new repository (`0` `refs/pull/*`) or have GitHub Support GC `refs/pull/1/head`.
 - **`PB-04` (`P1`) `[RESOLVED HF-04]`:** Release attestation gated on public repos; SBOM/SHA256SUMS included; qemu-smoke and link checks run before draft release.
 - **`PB-11` (`P2`) `[RESOLVED HF-04]`:** Studio-Grade CI with concurrency, fast-fail, cached headers/ccache, gcc+clang ASan/UBSan matrix, artifact-verify, 2-boot qemu-smoke; `ci-images.yml` GHCR native docker build; `nightly-hardening.yml`; armhf Dockerfile; `-ffile-prefix-map`.
 
