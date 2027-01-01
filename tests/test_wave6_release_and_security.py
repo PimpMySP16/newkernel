@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import itertools
 import json
 import os
 import re
@@ -727,6 +728,8 @@ EVENT_NAME_ARG="$2"
 REPO_ARG="$3"
 PR_NUMBER_ARG="$4"
 GH_FAIL_ARG="$5"
+export CHANGED_FILES="$6" DISPATCH_MODE="$7"
+export BASE_SHA="$8" HEAD_SHA="$9"
 cd "$SANDBOX"
 chmod +x bin/gh
 PATH="$SANDBOX/bin:$PATH"
@@ -770,7 +773,9 @@ exec sh path_gates.sh
         return run_block
 
     def _run_path_gates(
-        self, *, event: str, pages: list[list[str]], gh_fail: bool = False
+        self, *, event: str, pages: list[list[str | dict[str, str]]], gh_fail: bool = False,
+        changed_files: int | None = None, dispatch_mode: str = "",
+        git_diff: tuple[list[str], list[str]] | None = None,
     ) -> tuple[dict[str, str], str, list[str]]:
         if not _POSIX.available:
             self.skipTest("POSIX shell (or WSL on Windows) is required to execute the path-gates logic")
@@ -780,7 +785,11 @@ exec sh path_gates.sh
             bin_dir = sandbox / "bin"
             bin_dir.mkdir(parents=True, exist_ok=True)
             (bin_dir / "gh").write_text(self.FAKE_GH_SHIM, encoding="utf-8", newline="\n")
-            fixture = [[{"filename": name} for name in page] for page in pages]
+            fixture = [
+                [{"filename": entry} if isinstance(entry, str) else entry for entry in page]
+                for page in pages
+            ]
+            base, head = self._setup_git_repo(sandbox, *git_diff) if git_diff else ("", "")
             (sandbox / "gh_fixture.json").write_text(json.dumps(fixture), encoding="utf-8", newline="\n")
             (sandbox / "path_gates.sh").write_text(run_block + "\n", encoding="utf-8", newline="\n")
             driver = sandbox / "driver.sh"
@@ -795,6 +804,10 @@ exec sh path_gates.sh
                     "octo/demo",
                     "42",
                     "1" if gh_fail else "0",
+                    "" if changed_files is None else str(changed_files),
+                    dispatch_mode,
+                    base,
+                    head,
                 ]
             )
             self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
@@ -803,7 +816,7 @@ exec sh path_gates.sh
             out_lines = [
                 line for line in out_file.read_text(encoding="utf-8").splitlines() if line.strip()
             ] if out_file.is_file() else []
-            self.assertEqual(len(out_lines), 3, f"expected exactly 3 GITHUB_OUTPUT lines: {out_lines}")
+            self.assertEqual(len(out_lines), 4, f"expected exactly 4 GITHUB_OUTPUT lines: {out_lines}")
             outputs: dict[str, str] = {}
             for line in out_lines:
                 key, _sep, value = line.partition("=")
@@ -821,7 +834,8 @@ exec sh path_gates.sh
             _remove_tree(sandbox)
 
     def _assert_outputs(
-        self, outputs: dict[str, str], *, stock: bool, kernel: bool, sanitizers: bool
+        self, outputs: dict[str, str], *, stock: bool, kernel: bool, sanitizers: bool,
+        docs_only: bool = False,
     ) -> None:
         self.assertEqual(
             outputs,
@@ -829,6 +843,7 @@ exec sh path_gates.sh
                 "run_stock_and_loader": "true" if stock else "false",
                 "run_kernel_6_12": "true" if kernel else "false",
                 "run_sanitizers": "true" if sanitizers else "false",
+                "docs_only": "true" if docs_only else "false",
             },
         )
 
@@ -1268,22 +1283,69 @@ exit 0
                     f"{tc_name}/Dockerfile missing required apt packages: {missing}",
                 )
 
-    def test_path_gates_env_passes_push_before_and_push_after(self) -> None:
+    def test_path_gates_env_and_docs_only_output(self) -> None:
         step = self._path_gates_step()
         env = step.get("env", {}) or {}
         self.assertEqual(env.get("PUSH_BEFORE"), "${{ github.event.before }}")
         self.assertEqual(env.get("PUSH_AFTER"), "${{ github.sha }}")
+        self.assertEqual(env.get("CHANGED_FILES"), "${{ github.event.pull_request.changed_files }}")
+        outputs = _load_workflow(self.WORKFLOW)["jobs"]["lint"]["outputs"]
+        self.assertEqual(outputs.get("docs_only"), "${{ steps.path-gates.outputs.docs_only }}")
 
     def test_docs_only_pr_disables_all_heavy_jobs(self) -> None:
         outputs, summary, calls = self._run_path_gates(
-            event="pull_request", pages=[["README.md", "docs/ROADMAP.md"]]
+            event="pull_request",
+            pages=[["README.md", "docs/ROADMAP.md"], ["kernel/README.md", "docs/board/notes.txt"]],
+            changed_files=4,
         )
-        self._assert_outputs(outputs, stock=False, kernel=False, sanitizers=False)
+        self._assert_outputs(outputs, stock=False, kernel=False, sanitizers=False, docs_only=True)
         self.assertEqual(calls, ["api --paginate --slurp repos/octo/demo/pulls/42/files"])
         self.assertIn("### CI path gates", summary)
         self.assertIn("run_stock_and_loader: **false**", summary)
         self.assertIn("run_kernel_6_12: **false**", summary)
         self.assertIn("run_sanitizers: **false**", summary)
+
+    def test_incomplete_pr_without_git_fallback_runs_full_certification(self) -> None:
+        for name, pages, count in (
+            ("empty", [[]], 0),
+            ("truncated", [["README.md"]], 2),
+            ("missing_filename", [["README.md", {}]], 2),
+            ("missing_previous", [[{"filename": "README.md", "status": "renamed"}]], 1),
+        ):
+            with self.subTest(case=name):
+                outputs, _, _ = self._run_path_gates(
+                    event="pull_request", pages=pages, changed_files=count
+                )
+                self._assert_outputs(outputs, stock=True, kernel=True, sanitizers=True, docs_only=False)
+
+    def test_docs_only_requires_a_complete_documentation_diff(self) -> None:
+        for name, pages, count in (
+            ("tests_changed", [["README.md"], ["tests/check.py"]], 2),
+            ("code_in_docs", [["docs/tool.py"]], 1),
+            ("text_outside_docs", [["kernel/options.txt"]], 1),
+        ):
+            with self.subTest(case=name):
+                outputs, _, _ = self._run_path_gates(
+                    event="pull_request", pages=pages, changed_files=count
+                )
+                self.assertEqual(outputs["docs_only"], "false")
+
+    def test_pr_rename_includes_previous_filename(self) -> None:
+        for old, docs in (("loader/old.c", False), ("docs/old.md", True)):
+            with self.subTest(previous=old):
+                outputs, _, _ = self._run_path_gates(
+                    event="pull_request", changed_files=1,
+                    pages=[[{"filename": "docs/new.md", "status": "renamed", "previous_filename": old}]],
+                )
+                self._assert_outputs(
+                    outputs, stock=not docs, kernel=False, sanitizers=not docs, docs_only=docs
+                )
+
+    def test_mixed_pr_keeps_required_jobs(self) -> None:
+        outputs, _, _ = self._run_path_gates(
+            event="pull_request", pages=[["README.md"], ["loader/code.c"]]
+        )
+        self._assert_outputs(outputs, stock=True, kernel=False, sanitizers=True)
 
     def test_kernel_only_pr_runs_kernel_job_only(self) -> None:
         outputs, summary, _calls = self._run_path_gates(
@@ -1306,279 +1368,61 @@ exit 0
         self.assertIn("run_stock_and_loader: **true**", summary)
         self.assertIn("run_sanitizers: **true**", summary)
 
-    def test_non_pr_event_and_gh_api_failure_fail_safe(self) -> None:
-        # workflow_dispatch runs full certification (all 3 true); push is now
-        # filtered via git diff (see push sandbox tests), not blindly fail-safe.
-        with self.subTest(event="workflow_dispatch"):
-            outputs, summary, calls = self._run_path_gates(
-                event="workflow_dispatch", pages=[["README.md"]]
-            )
-            self._assert_outputs(outputs, stock=True, kernel=True, sanitizers=True)
-            self.assertEqual(calls, [], "workflow_dispatch must not call gh")
-            self.assertIn("Reason:", summary)
+    def test_unknown_event_runs_full_certification(self) -> None:
+        outputs, summary, calls = self._run_path_gates(
+            event="merge_group", pages=[["README.md"]]
+        )
+        self._assert_outputs(outputs, stock=True, kernel=True, sanitizers=True, docs_only=False)
+        self.assertEqual(calls, [], "merge_group must not call gh")
+        self.assertIn("Reason:", summary)
 
-        with self.subTest(event="pull_request", gh="failure"):
-            outputs, summary, calls = self._run_path_gates(
-                event="pull_request", pages=[["README.md"]], gh_fail=True
-            )
-            self._assert_outputs(outputs, stock=True, kernel=True, sanitizers=True)
-            self.assertEqual(len(calls), 1, f"expected one gh api call: {calls}")
-            self.assertIn("gh api and git diff error", summary)
+    def _setup_git_repo(
+        self, sandbox: Path, base_files: list[str], head_files: list[str]
+    ) -> tuple[str, str]:
+        """Commit only the requested files, keeping shim and driver files outside the diff."""
+        def git(*args: str) -> str:
+            return subprocess.run(
+                ["git", *args], cwd=sandbox, capture_output=True, text=True, check=True
+            ).stdout.strip()
 
-    def _setup_git_repo(self, sandbox: Path, base_name: str, head_name: str, 
-                         base_files: list[str] | None, head_files: list[str] | None) -> tuple[str, str]:
-        """Initialize a git repo in sandbox with base and head commits.
-        
-        Returns (base_sha, head_sha) such that `git diff --name-only base_sha head_sha`
-        produces the changed files described by head_files - base_files.
-        """
-        import subprocess
-        # Init git repo
-        subprocess.run(["git", "init"], cwd=sandbox, capture_output=True, text=True, check=False)
-        subprocess.run(["git", "config", "user.email", "test@test.com"], 
-                      cwd=sandbox, capture_output=True, text=True, check=False)
-        subprocess.run(["git", "config", "user.name", "Test"], 
-                      cwd=sandbox, capture_output=True, text=True, check=False)
-        
-        # Write base files
+        git("init")
+        git("config", "user.email", "test@test.com")
+        git("config", "user.name", "Test")
+
+        def commit(label: str, files: list[str]) -> str:
+            for name in files:
+                target = sandbox / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("fixture\n", encoding="utf-8")
+            if files:
+                git("add", "--", *files)
+            git("commit", "--allow-empty", "-m", label)
+            return git("rev-parse", "HEAD")
+
+        base = commit("base", base_files)
         if base_files:
-            for f in base_files:
-                parts = f.split("/")
-                target = sandbox
-                for p in parts[:-1]:
-                    target = target / p
-                    target.mkdir(parents=True, exist_ok=True)
-                target = target / parts[-1]
-                target.write_text(f"\n", encoding="utf-8")
-        
-        # Write head files
-        if head_files:
-            for f in head_files:
-                parts = f.split("/")
-                target = sandbox
-                for p in parts[:-1]:
-                    target = target / p
-                    target.mkdir(parents=True, exist_ok=True)
-                target = target / parts[-1]
-                target.write_text(f"\n", encoding="utf-8")
-        
-        # Commit base state
-        if base_files:
-            subprocess.run(["git", "add", "."], cwd=sandbox, capture_output=True, text=True, check=False)
-            subprocess.run(["git", "commit", "-m", "base"], cwd=sandbox, 
-                          capture_output=True, text=True, check=False)
-        else:
-            subprocess.run(["git", "commit", "--allow-empty", "-m", "base"], 
-                          cwd=sandbox, capture_output=True, text=True, check=False)
-        base_sha = subprocess.run(["git", "rev-parse", "HEAD"], 
-                                 cwd=sandbox, capture_output=True, text=True, check=True).stdout.strip()
-        
-        # Set head state (reset or add new files)
-        if head_files:
-            # Remove base files, add head files
-            subprocess.run(["git", "rm", "-r", "."], cwd=sandbox, 
-                          capture_output=True, text=True, check=False)
-            if base_files:
-                subprocess.run(["git", "clean", "-fd"], cwd=sandbox, 
-                              capture_output=True, text=True, check=False)
-            for f in head_files:
-                parts = f.split("/")
-                target = sandbox
-                for p in parts[:-1]:
-                    target = target / p
-                    target.mkdir(parents=True, exist_ok=True)
-                target = target / parts[-1]
-                target.write_text(f"\n", encoding="utf-8")
-            subprocess.run(["git", "add", "."], cwd=sandbox, capture_output=True, text=True, check=False)
-            subprocess.run(["git", "commit", "-m", "head"], cwd=sandbox, 
-                          capture_output=True, text=True, check=False)
-        head_sha = subprocess.run(["git", "rev-parse", "HEAD"], 
-                                 cwd=sandbox, capture_output=True, text=True, check=True).stdout.strip()
-        
-        return base_sha, head_sha
+            git("rm", "--", *base_files)
+        return base, commit("head", head_files)
 
     def test_gh_api_failure_git_diff_success_audiomd(self) -> None:
-        """When gh api fails AND git diff succeeds returning docs/AUDIO.md, all heavy jobs are disabled.
-
-        This exercises the git diff fallback path: the fake gh shim exits with 1,
-        path-gates falls back to `git diff --name-only`, and if that succeeds with
-        docs/AUDIO.md the outputs are all false (no heavy jobs triggered).
-        """
-        import subprocess
-        sandbox = Path(tempfile.mkdtemp(prefix="sp16_path_gates_"))
-        try:
-            bin_dir = sandbox / "bin"
-            bin_dir.mkdir(parents=True, exist_ok=True)
-            (bin_dir / "gh").write_text(self.FAKE_GH_SHIM, encoding="utf-8", newline="\n")
-            fixture = [[{"filename": name} for name in page] for page in [["docs/AUDIO.md"]]]
-            (sandbox / "gh_fixture.json").write_text(json.dumps(fixture), encoding="utf-8", newline="\n")
-            
-            # Setup git repo: base commit (no docs/AUDIO.md), head commit (has docs/AUDIO.md)
-            base_sha, head_sha = self._setup_git_repo(
-                sandbox,
-                base_name="",
-                head_name="docs/AUDIO.md",
-                base_files=[],
-                head_files=["docs/AUDIO.md"],
-            )
-            
-            # Write the path_gates.sh script with BASE_SHA/HEAD_SHA exports
-            # so the path-gates Python script can read them from os.environ
-            run_block = self._path_gates_run_block()
-            enhanced_driver = (
-                "export BASE_SHA=\"" + base_sha + "\"\n"
-                "export HEAD_SHA=\"" + head_sha + "\"\n"
-                + run_block
-            )
-            (sandbox / "path_gates.sh").write_text(enhanced_driver, encoding="utf-8", newline="\n")
-            driver = sandbox / "driver.sh"
-            # Enhanced DRIVER_SH that also passes through BASE_SHA/HEAD_SHA exports
-            enhanced_driver_sh = (
-                "#!/bin/sh\n"
-                "set -eu\n"
-                "SANDBOX=\"$1\"\n"
-                "EVENT_NAME_ARG=\"$2\"\n"
-                "REPO_ARG=\"$3\"\n"
-                "PR_NUMBER_ARG=\"$4\"\n"
-                "GH_FAIL_ARG=\"$5\"\n"
-                "cd \"$SANDBOX\"\n"
-                "chmod +x bin/gh\n"
-                "PATH=\"$SANDBOX/bin:$PATH\"\n"
-                "export PATH\n"
-                "EVENT_NAME=\"$EVENT_NAME_ARG\"\n"
-                "GH_TOKEN=\"fake-token\"\n"
-                "REPO=\"$REPO_ARG\"\n"
-                "PR_NUMBER=\"$PR_NUMBER_ARG\"\n"
-                "GITHUB_OUTPUT=\"$SANDBOX/github_output\"\n"
-                "GITHUB_STEP_SUMMARY=\"$SANDBOX/github_step_summary\"\n"
-                "FAKE_GH_FIXTURE=\"$SANDBOX/gh_fixture.json\"\n"
-                "FAKE_GH_LOG=\"$SANDBOX/gh_calls.log\"\n"
-                "FAKE_GH_FAIL=\"$GH_FAIL_ARG\"\n"
-                "export EVENT_NAME GH_TOKEN REPO PR_NUMBER GITHUB_OUTPUT GITHUB_STEP_SUMMARY\n"
-                "export FAKE_GH_FIXTURE FAKE_GH_LOG FAKE_GH_FAIL\n"
-                ": > \"$GITHUB_OUTPUT\"\n"
-                ": > \"$GITHUB_STEP_SUMMARY\"\n"
-                "resolved=$(command -v gh)\n"
-                "if [ \"$resolved\" != \"$SANDBOX/bin/gh\" ]; then\n"
-                "    echo \"fake gh is not first on PATH: $resolved\" >&2\n"
-                "    exit 99\n"
-                "fi\n"
-                "exec sh path_gates.sh\n"
-            )
-            driver.write_text(enhanced_driver_sh, encoding="utf-8", newline="\n")
-            
-            # Run path-gates with gh_fail
-            FAKE_GH_FAIL = "1"
-            proc = _POSIX.run(
-                [
-                    "sh",
-                    _POSIX.to_posix(driver),
-                    _POSIX.to_posix(sandbox),
-                    "pull_request",
-                    "octo/demo",
-                    "42",
-                    FAKE_GH_FAIL,
-                ]
-            )
-            self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
-
-            out_file = sandbox / "github_output"
-            out_lines = [
-                line for line in out_file.read_text(encoding="utf-8").splitlines() if line.strip()
-            ] if out_file.is_file() else []
-            self.assertEqual(len(out_lines), 3, f"expected exactly 3 GITHUB_OUTPUT lines: {out_lines}")
-            outputs: dict[str, str] = {}
-            for line in out_lines:
-                key, _sep, value = line.partition("=")
-                outputs[key] = value
-
-            summary_file = sandbox / "github_step_summary"
-            summary = summary_file.read_text(encoding="utf-8") if summary_file.is_file() else ""
-
-            log_file = sandbox / "gh_calls.log"
-            calls = [
-                line for line in log_file.read_text(encoding="utf-8").splitlines() if line.strip()
-            ] if log_file.is_file() else []
-
-            self.assertEqual(len(calls), 1, f"expected one gh api call then fallback: {calls}")
-            self._assert_outputs(outputs, stock=False, kernel=False, sanitizers=False)
-            # Success case: summary shows changed files and outputs but no Reason (no error)
-            self.assertIn("### CI path gates", summary)
-            self.assertIn("Changed files: **3**", summary)
-            self.assertIn("run_stock_and_loader: **false**", summary)
-            self.assertIn("run_kernel_6_12: **false**", summary)
-            self.assertIn("run_sanitizers: **false**", summary)
-        finally:
-            _remove_tree(sandbox)
+        outputs, summary, calls = self._run_path_gates(
+            event="pull_request", pages=[], gh_fail=True, git_diff=([], ["docs/AUDIO.md"])
+        )
+        self.assertEqual(len(calls), 1, f"expected one gh api call then fallback: {calls}")
+        self._assert_outputs(outputs, stock=False, kernel=False, sanitizers=False, docs_only=True)
+        self.assertIn("### CI path gates", summary)
+        self.assertIn("Changed files: **1**", summary)
+        self.assertIn("run_stock_and_loader: **false**", summary)
+        self.assertIn("run_kernel_6_12: **false**", summary)
+        self.assertIn("run_sanitizers: **false**", summary)
 
     def test_gh_and_git_diff_both_fail_fail_safe(self) -> None:
-        """When BOTH gh api AND git diff fail, path-gates fail-safes all 3 outputs to true.
-
-        This is the double-fail scenario: the fake gh shim exits 1, the git diff
-        fallback also fails (e.g. missing BASE_SHA/HEAD_SHA or git error), and
-        set_all(True, "gh api and git diff error; fail-safe run all heavy jobs") runs.
-        """
-        import subprocess
-        sandbox = Path(tempfile.mkdtemp(prefix="sp16_path_gates_"))
-        try:
-            bin_dir = sandbox / "bin"
-            bin_dir.mkdir(parents=True, exist_ok=True)
-            (bin_dir / "gh").write_text(self.FAKE_GH_SHIM, encoding="utf-8", newline="\n")
-            
-            # Write the path_gates.sh script
-            run_block = self._path_gates_run_block()
-            (sandbox / "path_gates.sh").write_text(run_block + "\n", encoding="utf-8", newline="\n")
-            driver = sandbox / "driver.sh"
-            driver.write_text(self.DRIVER_SH, encoding="utf-8", newline="\n")
-            
-            # Setup git repo with same SHA for base and head so git diff fails
-            subprocess.run(["git", "init"], cwd=sandbox, capture_output=True, text=True, check=False)
-            subprocess.run(["git", "config", "user.email", "test@test.com"], 
-                          cwd=sandbox, capture_output=True, text=True, check=False)
-            subprocess.run(["git", "config", "user.name", "Test"], 
-                          cwd=sandbox, capture_output=True, text=True, check=False)
-            subprocess.run(["git", "commit", "--allow-empty", "-m", "only"], 
-                          cwd=sandbox, capture_output=True, text=True, check=False)
-            same_sha = subprocess.run(["git", "rev-parse", "HEAD"], 
-                                     cwd=sandbox, capture_output=True, text=True, check=True).stdout.strip()
-            
-            # Run path-gates with gh_fail and same BASE_SHA/HEAD_SHA so git diff fails
-            FAKE_GH_FAIL = "1"
-            proc = _POSIX.run(
-                [
-                    "sh",
-                    _POSIX.to_posix(driver),
-                    _POSIX.to_posix(sandbox),
-                    "pull_request",
-                    "octo/demo",
-                    "42",
-                    FAKE_GH_FAIL,
-                ]
-            )
-            self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
-
-            out_file = sandbox / "github_output"
-            out_lines = [
-                line for line in out_file.read_text(encoding="utf-8").splitlines() if line.strip()
-            ] if out_file.is_file() else []
-            self.assertEqual(len(out_lines), 3, f"expected exactly 3 GITHUB_OUTPUT lines: {out_lines}")
-            outputs: dict[str, str] = {}
-            for line in out_lines:
-                key, _sep, value = line.partition("=")
-                outputs[key] = value
-
-            summary_file = sandbox / "github_step_summary"
-            summary = summary_file.read_text(encoding="utf-8") if summary_file.is_file() else ""
-
-            log_file = sandbox / "gh_calls.log"
-            calls = [
-                line for line in log_file.read_text(encoding="utf-8").splitlines() if line.strip()
-            ] if log_file.is_file() else []
-
-            self._assert_outputs(outputs, stock=True, kernel=True, sanitizers=True)
-            self.assertIn("gh api and git diff error", summary)
-        finally:
-            _remove_tree(sandbox)
+        outputs, summary, calls = self._run_path_gates(
+            event="pull_request", pages=[], gh_fail=True
+        )
+        self._assert_outputs(outputs, stock=True, kernel=True, sanitizers=True)
+        self.assertEqual(len(calls), 1, f"expected one gh api call: {calls}")
+        self.assertIn("gh api and git diff error", summary)
 
     DRIVER_PUSH_SH = '''#!/bin/sh
 set -eu
@@ -1632,9 +1476,7 @@ exec sh path_gates.sh
                     base_files = []
                 if head_files is None:
                     head_files = []
-                b_sha, a_sha = self._setup_git_repo(
-                    sandbox, "", "", base_files, head_files
-                )
+                b_sha, a_sha = self._setup_git_repo(sandbox, base_files, head_files)
                 before = b_sha if push_before is None else push_before
                 after = a_sha if push_after is None else push_after
 
@@ -1659,7 +1501,7 @@ exec sh path_gates.sh
             out_lines = [
                 line for line in out_file.read_text(encoding="utf-8").splitlines() if line.strip()
             ] if out_file.is_file() else []
-            self.assertEqual(len(out_lines), 3, f"expected exactly 3 GITHUB_OUTPUT lines: {out_lines}")
+            self.assertEqual(len(out_lines), 4, f"expected exactly 4 GITHUB_OUTPUT lines: {out_lines}")
             outputs: dict[str, str] = {}
             for line in out_lines:
                 key, _sep, value = line.partition("=")
@@ -1678,13 +1520,36 @@ exec sh path_gates.sh
 
     def test_push_docs_only_commit_disables_all_heavy_jobs(self) -> None:
         outputs, summary, calls = self._run_push_path_gates(
-            base_files=[], head_files=["docs/AUDIO.md"]
+            base_files=[], head_files=["docs/AUDIO.md", "kernel/README.md", "docs/board/notes.txt"]
         )
-        self._assert_outputs(outputs, stock=False, kernel=False, sanitizers=False)
+        self._assert_outputs(outputs, stock=False, kernel=False, sanitizers=False, docs_only=True)
         self.assertEqual(calls, [], "push must not call gh")
         self.assertIn("run_stock_and_loader: **false**", summary)
         self.assertIn("run_kernel_6_12: **false**", summary)
         self.assertIn("run_sanitizers: **false**", summary)
+
+    def test_git_diff_cannot_hide_a_code_to_documentation_rename(self) -> None:
+        before, after = ["loader/old.c"], ["docs/new.md"]
+        for event in ("push", "pull_request"):
+            with self.subTest(event=event):
+                if event == "push":
+                    outputs, _, _ = self._run_push_path_gates(base_files=before, head_files=after)
+                else:
+                    outputs, _, _ = self._run_path_gates(
+                        event=event, pages=[], gh_fail=True, git_diff=(before, after)
+                    )
+                self._assert_outputs(outputs, stock=True, kernel=False, sanitizers=True)
+
+    def test_empty_push_diff_runs_full_certification(self) -> None:
+        outputs, _, _ = self._run_push_path_gates()
+        self._assert_outputs(outputs, stock=True, kernel=True, sanitizers=True, docs_only=False)
+
+    def test_warm_cache_dispatch_is_not_docs_only(self) -> None:
+        outputs, _, calls = self._run_path_gates(
+            event="workflow_dispatch", dispatch_mode="warm-ccache-6-12", pages=[]
+        )
+        self._assert_outputs(outputs, stock=False, kernel=True, sanitizers=False)
+        self.assertEqual(calls, [])
 
     def test_push_kernel_commit_runs_kernel_job_only(self) -> None:
         outputs, summary, calls = self._run_push_path_gates(
@@ -1736,6 +1601,7 @@ RES_LOADER="$7"
 RES_KERNEL_6_12="$8"
 RES_QEMU_SMOKE="$9"
 RES_ARTIFACT_VERIFY="${10}"
+export EVENT_NAME="${11}" DOCS_ONLY="${12}" DISPATCH_MODE="${13}"
 cd "$SANDBOX"
 GITHUB_STEP_SUMMARY="$SANDBOX/github_step_summary"
 export RES_LINT RES_CLEANROOM RES_TESTS RES_SANITIZERS RES_STOCK_KBUILD
@@ -1767,7 +1633,7 @@ exec bash ci_gate.sh
             "nightly-hardening cron must be weekly (Sunday 05:00), not daily",
         )
 
-    def test_tests_job_skipped_only_when_both_heavy_outputs_true(self) -> None:
+    def test_tests_job_skipped_only_for_docs_or_both_heavy_jobs(self) -> None:
         doc = _load_workflow(self.WORKFLOW)
         jobs = doc.get("jobs", {})
         self.assertIsInstance(jobs, dict)
@@ -1779,43 +1645,24 @@ exec bash ci_gate.sh
         condition = " ".join(str(raw_condition).split())
         self.assertEqual(
             condition,
-            "needs.lint.outputs.run_stock_and_loader != 'true' || "
-            "needs.lint.outputs.run_kernel_6_12 != 'true'",
-            "tests job must run unless both heavy outputs are 'true'",
+            "needs.lint.outputs.docs_only != 'true' && "
+            "(needs.lint.outputs.run_stock_and_loader != 'true' || "
+            "needs.lint.outputs.run_kernel_6_12 != 'true')",
         )
 
-        # Semantic truth table: evaluate the shipped condition for all four
-        # output combinations. The job is skipped (condition false) ONLY when
-        # run_stock_and_loader and run_kernel_6_12 are both 'true'.
         evaluable = (
-            condition.replace(
-                "needs.lint.outputs.run_stock_and_loader", "STOCK"
-            )
+            condition.replace("needs.lint.outputs.docs_only", "DOCS")
+            .replace("needs.lint.outputs.run_stock_and_loader", "STOCK")
             .replace("needs.lint.outputs.run_kernel_6_12", "KERNEL")
             .replace("&&", " and ")
             .replace("||", " or ")
         )
-        expected_runs = {
-            (True, True): False,
-            (True, False): True,
-            (False, True): True,
-            (False, False): True,
-        }
-        for (stock, kernel), should_run in expected_runs.items():
-            with self.subTest(run_stock_and_loader=stock, run_kernel_6_12=kernel):
+        for docs, stock, kernel in itertools.product(("true", "false"), repeat=3):
+            with self.subTest(docs_only=docs, run_stock_and_loader=stock, run_kernel_6_12=kernel):
                 result = eval(
-                    evaluable,
-                    {"__builtins__": {}},
-                    {
-                        "STOCK": "true" if stock else "false",
-                        "KERNEL": "true" if kernel else "false",
-                    },
+                    evaluable, {"__builtins__": {}}, {"DOCS": docs, "STOCK": stock, "KERNEL": kernel}
                 )
-                self.assertIs(
-                    bool(result),
-                    should_run,
-                    f"tests if: {should_run=} for stock={stock} kernel={kernel}",
-                )
+                self.assertIs(result, docs == "false" and (stock, kernel) != ("true", "true"))
 
     def _ci_gate_job(self) -> dict:
         doc = _load_workflow(self.WORKFLOW)
@@ -1861,6 +1708,8 @@ exec bash ci_gate.sh
         # exercise variables the real job never sets.
         env = gate.get("env", {}) or {}
         self.assertIsInstance(env, dict)
+        self.assertEqual(env.get("DOCS_ONLY"), "${{ needs.lint.outputs.docs_only }}")
+        self.assertEqual(env.get("EVENT_NAME"), "${{ github.event_name }}")
         expected_env = {
             "RES_LINT": "lint",
             "RES_CLEANROOM": "cleanroom",
@@ -1893,7 +1742,10 @@ exec bash ci_gate.sh
                 snapshot[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
         return snapshot
 
-    def _run_ci_gate(self, results: dict[str, str]) -> tuple[int, str, str]:
+    def _run_ci_gate(
+        self, results: dict[str, str], *, event: str = "pull_request",
+        docs_only: str = "false", dispatch_mode: str = "",
+    ) -> tuple[int, str, str]:
         """Execute the shipped ci-gate run script under bash in a sandbox.
 
         Returns (exit_code, combined output, step summary). Asserts sandbox
@@ -1918,6 +1770,9 @@ exec bash ci_gate.sh
                     _POSIX.to_posix(sandbox / "driver.sh"),
                     _POSIX.to_posix(sandbox),
                     *[results[job] for job in self.CI_GATE_JOBS],
+                    event,
+                    docs_only,
+                    dispatch_mode,
                 ]
             )
 
@@ -1939,8 +1794,8 @@ exec bash ci_gate.sh
             _remove_tree(sandbox)
 
     def test_ci_gate_run_script_decision_matrix(self) -> None:
-        # (a) Docs-only: tests succeeded, every heavy job skipped -> pass.
-        docs_only = {
+        # (a) Tests succeeded, every heavy job skipped.
+        tests_only = {
             "lint": "success",
             "cleanroom": "success",
             "tests": "success",
@@ -1972,7 +1827,7 @@ exec bash ci_gate.sh
         neither_succeeded = dict(full_build, **{"artifact-verify": "skipped"})
 
         cases = (
-            ("docs_only_tests_success_heavy_skipped", docs_only, 0),
+            ("tests_success_heavy_skipped", tests_only, 0),
             ("full_build_tests_skipped_artifact_success", full_build, 0),
             ("kernel_failure_fails_gate", kernel_failure, 1),
             ("neither_tests_nor_artifact_success", neither_succeeded, 1),
@@ -1989,6 +1844,28 @@ exec bash ci_gate.sh
                 self.assertIn("### CI Gate", summary)
                 for job_name in self.CI_GATE_JOBS:
                     self.assertIn(f"| {job_name} | {results[job_name]} |", summary)
+
+    def test_ci_gate_docs_exception_requires_explicit_proof_and_clean_checks(self) -> None:
+        results = {job: "skipped" for job in self.CI_GATE_JOBS}
+        results.update(lint="success", cleanroom="success")
+        cases = [
+            ("push", "true", {}, 0),
+            ("pull_request", "true", {}, 0),
+            ("workflow_dispatch", "true", {}, 1),
+            ("schedule", "true", {}, 1),
+            ("push", "", {}, 1),
+            ("pull_request", "false", {}, 1),
+            ("pull_request", "true", {"lint": "skipped"}, 1),
+            ("push", "true", {"cleanroom": "skipped"}, 1),
+            ("push", "true", {"tests": "failure"}, 1),
+            ("pull_request", "true", {"kernel-6-12": "cancelled"}, 1),
+        ]
+        for event, docs, changes, expected in cases:
+            with self.subTest(event=event, docs_only=docs, changes=changes):
+                rc, output, summary = self._run_ci_gate(
+                    {**results, **changes}, event=event, docs_only=docs
+                )
+                self.assertEqual(rc, expected, msg=output + summary)
 
     # --- CI Phase 2B: GHCR container images, pull credentials, least privilege ---
 
