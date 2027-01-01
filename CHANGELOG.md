@@ -84,6 +84,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - USB MIDI output checks the status bit before handling system commands, shortening the path for data bytes (patch `0204`).
 - USB MIDI output reuses the endpoint lock to submit queued data on writes and completions (patch `0206`).
 - Each new picture and each display interrupt takes fewer instructions. The kernel no longer looks up a frame counter that the display doesn't have, wakes nobody if nobody waits, and skips the arguments of debug messages that are switched off (patches `0207`, `0216` and `0217`). Not run on a unit yet.
+- Nonblocking flips from FIFO, round-robin and deadline tasks can use the vblank thread. Ordinary callers retain their scheduling policy. A dedicated thread dispatches GPU jobs. Both threads use FIFO priority 1 and the interrupt CPU mask (patches `0170` and `0171`). Hardware checks are pending.
+- Display commits share storage between the two work items (patch `0170`).
+- Stop resetting the page-cache cursor to the same slot for each single page during a contiguous lookup (patch `0218`).
+- Use a batch thread at nice -12 with a 100 µs fair slice for ordinary flips on interrupt CPUs. Its wakeup lets the caller finish submitting the picture. Fall back to the shared pool when the worker is unavailable (patch `0211`).
+- Look up resident pages of shared GPU buffers in batches on i.MX6Q. Keep the normal shared-memory lookup for missing or changing pages and take the only page of a base folio directly (patch `0215`).
 - Encode one complete three-byte channel message at a time when possible. Keep the byte parser for split messages and interleaved real-time data (patch `0212`).
 - A program that reads MIDI input directly can no longer get wrong bytes when more input arrives while it reads (patch `0205`). `tests/rawmidi-read.py` runs the kernel's code for this. Not run on a unit yet.
 - Reading MIDI input takes fewer instructions. A short read takes the lock once, and nobody is woken if nobody waits (patches `0196`, `0197` and `0205`).

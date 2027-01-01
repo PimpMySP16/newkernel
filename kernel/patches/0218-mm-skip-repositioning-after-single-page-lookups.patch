@@ -1,0 +1,23 @@
+Subject: mm/filemap: avoid repositioning a contiguous walk at its own slot
+
+When pinning a resident GEM buffer, most entries in the contiguous
+walk are single pages. The iterator already points at their only
+slot. Let xas_next() advance directly. Preserve the existing skip
+over sibling slots for large folios and handle any index mismatch
+as before. The reference, reload and retry checks stay in place.
+
+---
+diff --git a/mm/filemap.c b/mm/filemap.c
+--- a/mm/filemap.c
++++ b/mm/filemap.c
+@@ -2223,7 +2223,9 @@
+ 			*start = folio->index + nr;
+ 			goto out;
+ 		}
+-		xas_advance(&xas, folio_next_index(folio) - 1);
++		/* xas_next() already moves past a single-slot entry. */
++		if (unlikely(folio_test_large(folio) || folio->index != xas.xa_index))
++			xas_advance(&xas, folio_next_index(folio) - 1);
+ 		continue;
+ put_folio:
+ 		folio_put(folio);
