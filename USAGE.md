@@ -192,7 +192,7 @@ If any experiment stalls or you wish to return to Pioneer DJ stock `v1.60`:
 
 ## 8. Related Documentation
 
-- [`CONTRIBUTING.md`](CONTRIBUTING.md) — Branching, 10-job CI/CD, CD auto-merge, and contributor workflow
+- [`CONTRIBUTING.md`](CONTRIBUTING.md) — Branching, CI checks, auto-merge and contributor workflow
 - [`SECURITY.md`](SECURITY.md) — Hardware survival traps, CI/CD security model, and vulnerability reporting
 - [`docs/DEV-GROUP-ROADMAP.md`](docs/DEV-GROUP-ROADMAP.md) — Shared `sp16-hal` (`6.12`-only), `sp16boot`, and driver workstreams for **SP16:LIVE**, **DriftOS**, and **Ember16 / sp16-app**
 - [`docs/HIL-WAVE7-REPORT.md`](docs/HIL-WAVE7-REPORT.md) — Physical SP-16 HIL telemetry and silicon root causes
