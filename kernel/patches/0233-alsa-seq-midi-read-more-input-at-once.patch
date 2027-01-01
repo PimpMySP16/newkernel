@@ -1,0 +1,18 @@
+Subject: ALSA: seq_midi: read more input at once
+
+The sequencer took MIDI input from the buffer in steps of 16 bytes, each
+with its own locking. Take up to 64 bytes, more than one full-speed USB
+transfer holds.
+
+---
+--- a/sound/core/seq/seq_midi.c
++++ b/sound/core/seq/seq_midi.c
+@@ -70,7 +70,7 @@
+ 	struct snd_rawmidi_runtime *runtime;
+ 	struct seq_midisynth *msynth;
+ 	struct snd_seq_event ev;
+-	char buf[16], *pbuf;
++	char buf[64], *pbuf;
+ 	long res;
+ 
+ 	if (substream == NULL)

@@ -177,6 +177,8 @@
 0231-alsa-rawmidi-shorten-the-input-of-one-message.patch
 0196-alsa-rawmidi-skip-empty-input-wakeups.patch
 0205-alsa-rawmidi-copy-input-before-reusing-ring-slots.patch
+0232-alsa-rawmidi-serve-short-sequencer-input-first.patch
+0233-alsa-seq-midi-read-more-input-at-once.patch
 0167-alsa-serial-generic-send-the-last-bytes-before-close.patch
 0168-alsa-serial-generic-drop-bytes-that-no-program-listens-to.patch
 0169-serdev-serve-the-port-with-a-real-time-thread.patch
