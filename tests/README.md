@@ -33,7 +33,7 @@ When every changed file is a `.md` file or a `.txt` file under `docs/`, CI skips
 - [`test_wave5_peripherals.py`](test_wave5_peripherals.py) (4) — Wave 5 RT/audio/peripheral guard and DTB artifact tests.
 - [`test_wave6_release_and_security.py`](test_wave6_release_and_security.py) (47) — Wave 6 CI path filtering and gate decisions, release workflow, version/changelog, and pinned actions and container digests.
 - [`test_wave8_silicon_audio.py`](test_wave8_silicon_audio.py) (14) — Wave 8 silicon audio/DTS/patch/config/DSF-probe tests (including integrated Wave 7B regressions).
-- [`test_wave9_boot_contract_init.py`](test_wave9_boot_contract_init.py) (21) — Wave 9 boot contract and init script tests, with the loader's shutdown result in words and the internal storage mount.
+- [`test_wave9_boot_contract_init.py`](test_wave9_boot_contract_init.py) (22) — Wave 9 boot contract and init script tests, with the loader's shutdown result in words and the internal storage mount.
 - [`test_djs_launch.py`](test_djs_launch.py) (140) — The launcher run for a DJS-1000 with fake commands, under `sh` and BusyBox ash: the launch guard, the order of the shared steps, the storage, swap, raw flash and process checks, the backing files of the system images, the UBI device count handed to the loader, every refusal, and how an app start is told to stay quiet. Linux or WSL.
 - [`test_panel_mute.py`](test_panel_mute.py) (8) — The panel mute helper compiled for the host against a scripted panel driver. Linux or WSL.
 - [`test_loader_handoff.py`](test_loader_handoff.py) (90) — The shutdown in the RAM loader that both units share, built for the SP-16 and for the DJS-1000 and run against stand-ins for the stock kernel: the order of the steps, every refusal, what it gives back and the step its log line names, the hold on the flash, the controllers that are stopped, the result handed to the new kernel for each one that does not confirm and the bands it paints. Both builds make the same register writes, and both modules refuse another release. Linux or WSL.
@@ -44,7 +44,7 @@ When every changed file is a `.md` file or a `.txt` file under `docs/`, CI skips
 - [`test_hw_check.py`](test_hw_check.py) (63) — The guided hardware check app: `run.sh` under `sh` and BusyBox ash on a fake `/sys` and `/proc` and with only the commands the image has, the refusals of `hw-check`, when its guided flow (compiled with fake sound calls) lets sound out and drives the OUTPUT 2 mute, how it reads the pad words, the choice of its tests, the read test that leaves the internal storage as it was, its `app.ini` and splash picture and the panel frames of `initramfs/djs_panel.h`. Linux or WSL.
 - The remaining `test_*.py` files hold audio route, board, kernel config, thermal and timer checks (45).
 
-**Total:** 652 tests (`python3 -m unittest discover -s tests -v`). Wave 7B silicon/handoff regressions are integrated across Waves 2/3/4/8.
+**Total:** 653 tests (`python3 -m unittest discover -s tests -v`). Wave 7B silicon/handoff regressions are integrated across Waves 2/3/4/8.
 
 ## Sandbox Isolation & Clean-Room Rules
 

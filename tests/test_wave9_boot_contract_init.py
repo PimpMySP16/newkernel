@@ -823,7 +823,7 @@ class TestWave9InternalStorage(Wave9AppSandboxMixin, unittest.TestCase):
         self.disk = disks[0]
 
     def run_unit(self, root: Path, source: str, *, absent: str = "", holder: bool = False,
-                 sandbox: bool = False) -> tuple[list[str], str, dict[str, str]]:
+                 sandbox: bool = False, late_keeper: bool = False) -> tuple[list[str], str, dict[str, str]]:
         c = self.make_case(
             root, cmdline=BASE_CMDLINE.replace("sp16_source=emmc", f"sp16_source={source}"),
             ini="name=D\nexe=quit\nkernel=6.12\n", exe_name="quit",
@@ -837,6 +837,11 @@ class TestWave9InternalStorage(Wave9AppSandboxMixin, unittest.TestCase):
         (root / "absent").write_text(f"{emmc_dev}\n" if absent == "emmc" else "", encoding="utf-8")
         for name in ("mount", "umount"):
             _write_shim(c["bin"] / name, FAKE_MOUNT.replace("@T@", t))
+        if late_keeper:
+            # the first keeper writes its pid only while a second one, which
+            # finds the watchdog in use, is giving up
+            _write_shim(c["bin"] / "no-wdog",
+                        f'#!/bin/sh\nsleep 30 >/dev/null 2>&1 &\necho $! > "{t}/run/sp16-wdog.pid"\nexit 1\n')
         # outside the sandbox the script never returns: it waits for the
         # watchdog. The reboot command ends it.
         _write_shim(c["bin"] / "reboot",
@@ -907,6 +912,13 @@ class TestWave9InternalStorage(Wave9AppSandboxMixin, unittest.TestCase):
             ], msg=out)
             self.assertFalse((root / "emmc").exists(), "empty folder left: saves would go to RAM")
             self.assertIn(f"SP16_K612_INTERNAL: no internal storage on {n['emmc']}", out)
+
+    def test_a_keeper_that_was_still_starting_is_found(self) -> None:
+        with robust_tempdir() as root:
+            steps, out, _ = self.run_unit(root, "usb", late_keeper=True)
+            self.assertIn("app folder", steps, msg=out)
+            self.assertRegex(out, r"SP16_K612_WDOG: keeper running \(pid \d+\)")
+            self.assertNotIn("no keeper", out)
 
     def test_an_internal_session_shows_at_both_places_and_is_flushed_once(self) -> None:
         with robust_tempdir() as root:

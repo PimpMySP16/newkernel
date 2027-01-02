@@ -22,7 +22,9 @@
 /*
  * Internal 8 GB eMMC: kept enabled as /dev/mmcblk0 for internal user
  * sample/project storage while &gpmi stays disabled to protect SLC NAND
- * firmware (ZERO-FLASH). Bring-up initramfs never auto-mounts /dev/mmcblk0.
+ * firmware (ZERO-FLASH). Bring-up init (stage3_init) never mounts it; an app
+ * start mounts its one FAT partition, /dev/mmcblk0p1, read-write at
+ * /mnt/emmc, as stock does, and read-only again before a restart.
  */
 &usdhc3 {
 	vmmc-supply = <&reg_emmc_3v3>;

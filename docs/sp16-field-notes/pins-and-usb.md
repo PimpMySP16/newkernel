@@ -27,7 +27,7 @@
 | Fact | How we know | Date |
 | :--- | :--- | :--- |
 | The USB-A socket is on the **OTG controller (`0x02184000`) in host mode**, not on H1. H1 (`0x02184200`) is unused on stock. #13 enables OTG as host on 6.12. | stock regs (`/sys`) | 2026-12-17 |
-| VBUS: `USBPWR_EN` = KEY_ROW4 / GPIO4_IO15, over-current `USBPWR_OC` = KEY_COL4 / GPIO4_IO14. | schematic (#13) | 2026-12-17 |
+| VBUS: `USBPWR_EN` = KEY_ROW4 / GPIO4_IO15, over-current `USBPWR_OC` = KEY_COL4 / GPIO4_IO14 (low = fault). Programs find the over-current line by this name; nothing in the kernel uses it. | schematic (#13) | 2026-12-17 |
 | On one 6.12 boot a stick failed to enumerate ("device not accepting address", error -71). It worked on other boots. A VBUS switch that is not under control fits this, but it is not proven. | measured (once) | 2026-12-17 |
 | After an unplanned watchdog reset, the unit once took a plugged-in USB stick (not a test stick) as its boot session, so the test apps on the eMMC were "not found". Check which session folder the menu used, and never write test files to a stick that isn't meant for tests. | measured | 2026-12-18 |
 

@@ -316,6 +316,19 @@
 	pioneer,mmdc-no-power-saving;
 };
 
+/*
+ * GPIO4_IO14 USBPWR_OC: low while the USB-A power switch (IC502) limits the
+ * current or is too hot. The switch protects the port by itself. The name only
+ * lets a program find the line, as an input, and tell the user.
+ */
+&gpio4 {
+	gpio-line-names =
+		"", "", "", "", "", "", "", "", "", "",			/*  0..9  */
+		"", "", "", "", "USBPWR_OC", "", "", "", "", "",	/* 10..19 */
+		"", "", "", "", "", "", "", "", "", "",			/* 20..29 */
+		"", "";							/* 30..31 */
+};
+
 &gpio5 {
 	pinctrl-names = "default";
 	pinctrl-0 = <&pinctrl_dsf_lines &pinctrl_ucom1_cs_hog>;
