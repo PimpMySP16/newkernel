@@ -71,6 +71,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Keep the boot picture until the init draws (opt-in, `kernel/patches/0090`-`0092`, `initramfs/`):** with `imx_ipu_v3.boot_display_hold_ms=N` on the command line, the display the previous kernel left running stays on until the init's first frame (or N ms). `sp16-splash --release` and `sp16-app-init.sh` end the hold. Default 0: nothing changes. On an SP-16 (2026-12-20, min config, on the main of that day) there was no black gap and the init's splash was on at 0.68 s instead of 1.85 s; a short colour flash and a backlight jump remained.
 
 ### Changed
+- The over-current line of the USB-A port has the name `USBPWR_OC`, so a program can find it and tell the user about an overloaded port. Nothing uses it yet.
+- Once `/dev/watchdog` is open, no program can stop the watchdog any more, as on stock (`CONFIG_WATCHDOG_NOWAYOUT`). `sp16-wdog` never stopped it, so nothing changes in normal use.
 - When a processor adds its memory counters to the global ones, it skips those that have not changed. Until now it turned interrupts off and on again for each of them (patches `0202`, `0214`).
 - A thread draining MIDI output can stay asleep through partial transfers. Writers and pollers still receive their usual notifications. A blocked drain observes a discard even if another writer refills the buffer before it wakes (patch `0203`).
 - The scheduler reads its clock directly. Until now each reading went through two more functions, which only guard against preemption that cannot happen there (patch `0229`).
@@ -179,6 +181,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **`.github/CODEOWNERS` removed:** eliminated automatic visual "Review requested" noise on core devteam Draft-to-Ready PRs while preserving devteam-only write/merge permissions, the active `main-protection` Repository Ruleset (`CI Gate` required, `require_extra_approval_for_unattributed_changes: true`), and `fork-pr-contributor-approval = all_external_contributors`.
 
 ### Fixed
+- The app start finds a watchdog keeper (`sp16-wdog`) that was still starting when it looked the first time. Until now it reported that there was none.
 - After an fsync of a file on a FAT stick, its size and place are always on the stick. An fsync could return too early if another program or the kernel was writing the same entry or the file table at that moment, and a power cut could then take the end of the file (patch `0239`). Not run on a unit yet.
 - The display driver rejects an overlay clipped to zero width at either side of the screen before setting up its FIFO. This avoids a division by zero and keeps partly visible overlays usable (patch `0152`).
 - A program is no longer told a frame early that the panel shows its picture. That could happen when the display's interrupt or its thread was late, and the program could then draw into the picture that was still on the panel (patch `0165`).

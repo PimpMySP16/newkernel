@@ -705,7 +705,11 @@ else
         log "SP16_K612_WDOG: keeper running (pid $wk)"
     elif [ -x "$WDOG_TOOL" ] && "$WDOG_TOOL"; then
         log "SP16_K612_WDOG: keeper started here (pid $(cat "$RUN/sp16-wdog.pid" 2>/dev/null))"
+    elif wk=$(keeper_pid); then
+        # the first keeper was still starting when it was checked above
+        log "SP16_K612_WDOG: keeper running (pid $wk)"
     else
+        # the kernel's lockup detectors still restart a unit whose cores hang
         log "SP16_K612_WDOG: no keeper (the kernel keeps feeding until someone opens it)"
     fi
 fi

@@ -11,7 +11,7 @@
   "appendedDtb": true,
   "preemptRt": false,
   "preemptModel": "PREEMPT+IRQ_FORCED_THREADING",
-  "preemptRtNote": "Vanilla Linux 6.12.120 ARM32 lacks ARCH_SUPPORTS_RT; using PREEMPT + IRQ_FORCED_THREADING with NO_HZ_FULL/rcu_nocbs on CPU 3.",
+  "preemptRtNote": "Vanilla Linux 6.12.120 ARM32 lacks ARCH_SUPPORTS_RT; using PREEMPT + IRQ_FORCED_THREADING. No NO_HZ_FULL: it made syscalls about 4x slower on the unit.",
   "gpuStack": "etnaviv",
   "status": "w4-pinned"
 }
