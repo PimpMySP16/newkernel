@@ -63,8 +63,9 @@ Code: [`bootmenu-app/launch-kernel.sh`](../bootmenu-app/launch-kernel.sh) + [`lo
    sp16_splash=… sp16_dev=…`.
    Code: the launcher builds these tokens and passes `wdt_timeout_sec` as a module parameter
    separately [S]; `kexec_ram.c` validates `wdt_timeout_sec` (0 or 10..128 s) and arms WDOG1
-   MMIO pre-jump when non-zero [S]. ⚠️ Contract §6.2 step 7 fixes `wdt_timeout_sec=60`; the
-   code allows 10..128 — record the launcher's chosen value at HIL [UNKNOWN].
+   MMIO pre-jump when non-zero [S]. Contract §6.2 step 7 fixes `wdt_timeout_sec=60`:
+   `launch-kernel.sh` passes that for every app start, unless `SP16_WDT_TIMEOUT_SEC` gives
+   another value (0 or 10..128). It also adds `watchdog.open_timeout=60` [S].
 3. **Mute before stop (contract §6.2.3–4, §7).** Hard-mute the analog outputs *before*
    SIGKILLing stock/the app (no speaker pop), draw the app splash, write and close
    `bootmenu.last` and `bootmenu.log`, `sync`. Code: launcher stop sequence exists [S]; mute
@@ -149,7 +150,7 @@ Code: [`initramfs/init`](../initramfs/init) + `initramfs/wdt_keeper/sp16_wdt_kee
 
 | Failure moment | Contract behaviour | Code today | Timing row |
 |---|---|---|---|
-| Hang before keeper starts | Loader's 60 s WDOG1 resets to stock | `wdt_timeout_sec` arm exists [S] | E3 |
+| Hang before keeper starts | Loader's 60 s WDOG1 resets to stock | The launcher arms it for app starts. The kernel feeds it for 60 s at most without a keeper (`watchdog.open_timeout`) [S] | E3 |
 | Hang after keeper, before app | Must funnel to the finish path (keeper keeps feeding) | **Bare `exit 1` strands the unit in 6.12** (F37 [S]; issue #22 [H]) | E2 |
 | App crashes at start ×3 | Menu shown instead of auto-starting (counter ≥3) | Counter at wrong path/time (`$STICK/session`, +0.2 s) [S] | E1/E2 |
 | App crashes mid-run | Exit → `bootmenu.next` + restart to menu | Default `menu` write exists; funnel missing [S] | E2 |

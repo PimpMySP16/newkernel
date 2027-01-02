@@ -618,6 +618,19 @@ case "$BANDS $CMDLINE " in
         ;;
     *) BANDS=1 ;;
 esac
+# An app start is watched from the jump on, unless SP16_WDT_TIMEOUT_SEC says
+# otherwise. The loader arms WDOG1. Linux feeds it until sp16-wdog opens
+# /dev/watchdog, but for 60 seconds at most, so a start that hangs before that
+# resets to stock. Without an app nothing opens it, and Linux keeps feeding.
+case " $CMDLINE " in
+    *" sp16_app="*)
+        [ -n "${SP16_WDT_TIMEOUT_SEC+set}" ] || WDT_TIMEOUT_SEC=60
+        case "$WDT_TIMEOUT_SEC $CMDLINE " in
+            "0 "*|*" watchdog.open_timeout="*) ;;
+            *) CMDLINE="$CMDLINE watchdog.open_timeout=60" ;;
+        esac
+        ;;
+esac
 # From here on APP_DIR is the unit's own bundle.
 FB_TOOL=${SP16_FB_TOOL:-$APP_DIR/sp16-fb-postcode}
 

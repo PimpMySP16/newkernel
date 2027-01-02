@@ -53,6 +53,12 @@ display running until its own first picture, for 5 seconds at most
 an uncompressed 24 or 32-bit `splash.bmp`, at most 800x480, in the app's folder.
 It appears once the volume is mounted.
 
+The watchdog is on from the jump. Linux feeds it until the keeper (`sp16-wdog`)
+opens it, for 60 seconds at most (`watchdog.open_timeout=`), so a start that hangs
+before that resets to stock. On the SP-16, `SP16_WDT_TIMEOUT_SEC` sets another time
+for the loader, or `0` to leave the watchdog off. A start without an app leaves it off
+on the SP-16 unless that variable is set.
+
 For debugging, `--bands` brings the loader's bands back and leaves that hold off.
 So does `sp16_dev=` in `SP16_CMDLINE`. A start without an app keeps the bands.
 

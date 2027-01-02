@@ -193,7 +193,7 @@ Execute stages sequentially on the SP-16, verifying each stage before advancing:
 ### 7.3 Instant Recovery to Unmodified Stock Firmware
 
 If any experiment stalls or you wish to return to Pioneer DJ stock `v1.60`:
-1. If `SP16_WDT_TIMEOUT_SEC=60` was armed, wait **`<= 60 s`** for `imx2-wdt` (`WDOG1` `0x020BC000`) to reset the unit automatically.
+1. If the start of an app (`--app`) hangs, or you set `SP16_WDT_TIMEOUT_SEC=60`, wait **about `60 s`** for `imx2-wdt` (`WDOG1` `0x020BC000`) to reset the unit automatically.
 2. Otherwise disconnect the `12 V` DC power adapter, **unplug the USB stick**, and power the SP-16 back on — stock `U-Boot 2009.08` boots unmodified `mtd3` NAND `v1.60` immediately.
 
 ---

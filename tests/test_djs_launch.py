@@ -33,6 +33,7 @@ STOCK_APPS = ("EP085_Main_R", "EP113_Main_R")
 BOARDS = ("djs1000", "sp16")
 # How long the new kernel keeps the display running for the app's first picture.
 BOOT_HOLD = "imx_ipu_v3.boot_display_hold_ms"
+OPEN_TIMEOUT = "watchdog.open_timeout"
 # The stock layout behind the one volume that may stay writable. Loop 3 is unused.
 VOLUME = "/root/squash_misc"
 MISC = f"0:15 {VOLUME} ubifs ubi11:misc"
@@ -1057,9 +1058,8 @@ class TestAppStart(unittest.TestCase):
                  splash: str = "", quiet: bool = True) -> str:
         line = (f'cmdline="{RT_ARGS} panic=10 sp16_app={app} sp16_source={source} '
                 f'sp16_folder={folder} sp16_contract=0.2{f" sp16_splash={splash}" if splash else ""}'
-                f'{f" {BOOT_HOLD}=5000" if quiet else ""}{extra}"')
-        return (line + (" wdt_timeout_sec=60" if board == "djs1000" else "")
-                + (" bands=0" if quiet else ""))
+                f'{f" {BOOT_HOLD}=5000" if quiet else ""} {OPEN_TIMEOUT}=60{extra}"')
+        return line + " wdt_timeout_sec=60" + (" bands=0" if quiet else "")
 
     def refused(self, unit: Unit, board: str, code: int, *args: str,
                 env: dict[str, str | None] | None = None) -> str:
@@ -1255,7 +1255,8 @@ class TestAppStart(unittest.TestCase):
         self.mounts(unit, ("/dev/sda1", unit.paths["stick"]))
         args = self.launch(unit, "sp16", "--app", "demo", env={"SP16_CMDLINE": "quiet my_sp16_app=x"})
         self.assertEqual(args, 'cmdline="quiet my_sp16_app=x panic=10 sp16_app=demo sp16_source=usb '
-                               f'sp16_folder= sp16_contract=0.2 {BOOT_HOLD}=5000" bands=0')
+                               f'sp16_folder= sp16_contract=0.2 {BOOT_HOLD}=5000 {OPEN_TIMEOUT}=60" '
+                               'wdt_timeout_sec=60 bands=0')
 
     def test_bands_on_request_leaves_the_display_alone(self) -> None:
         for board in BOARDS:
@@ -1267,15 +1268,40 @@ class TestAppStart(unittest.TestCase):
                                      self.expected(board, "usb", "", quiet=False))
 
     def test_an_app_named_by_the_given_command_line_starts_quietly_too(self) -> None:
+        watched = f'{OPEN_TIMEOUT}=60" wdt_timeout_sec=60'
         for given, passed in (
-            ("sp16_app=demo", f'cmdline="sp16_app=demo {BOOT_HOLD}=5000" bands=0'),
-            (f"sp16_app=demo {BOOT_HOLD}=100", f'cmdline="sp16_app=demo {BOOT_HOLD}=100" bands=0'),
-            ("sp16_app=demo sp16_dev=ssh", 'cmdline="sp16_app=demo sp16_dev=ssh"'),
-            ("sp16_dev=ssh sp16_app=demo", 'cmdline="sp16_dev=ssh sp16_app=demo"'),
+            ("sp16_app=demo", f'cmdline="sp16_app=demo {BOOT_HOLD}=5000 {watched} bands=0'),
+            (f"sp16_app=demo {BOOT_HOLD}=100", f'cmdline="sp16_app=demo {BOOT_HOLD}=100 {watched} bands=0'),
+            ("sp16_app=demo sp16_dev=ssh", f'cmdline="sp16_app=demo sp16_dev=ssh {watched}'),
+            ("sp16_dev=ssh sp16_app=demo", f'cmdline="sp16_dev=ssh sp16_app=demo {watched}'),
         ):
             with self.subTest(given=given):
                 unit = self.fresh()
                 self.assertEqual(self.launch(unit, "sp16", env={"SP16_CMDLINE": given}), passed)
+
+    def test_the_caller_can_change_how_an_app_start_is_watched(self) -> None:
+        app = f"sp16_app=demo {BOOT_HOLD}=100"
+        for seconds, given, passed in (
+            # 0 switches it off: then Linux has no running watchdog to stop feeding either.
+            ("0", app, f'cmdline="{app}" bands=0'),
+            ("30", app, f'cmdline="{app} {OPEN_TIMEOUT}=60" wdt_timeout_sec=30 bands=0'),
+            (None, f"{app} {OPEN_TIMEOUT}=90", f'cmdline="{app} {OPEN_TIMEOUT}=90" wdt_timeout_sec=60 bands=0'),
+            # Not an app start: nothing would open /dev/watchdog.
+            (None, "quiet my_sp16_app=x", 'cmdline="quiet my_sp16_app=x"'),
+            ("60", "quiet", "cmdline=quiet wdt_timeout_sec=60"),
+        ):
+            with self.subTest(seconds=seconds, given=given):
+                unit = self.fresh()
+                env = {"SP16_CMDLINE": given, "SP16_WDT_TIMEOUT_SEC": seconds}
+                self.assertEqual(self.launch(unit, "sp16", env=env), passed)
+
+    def test_an_app_start_refuses_a_bad_watchdog_time(self) -> None:
+        unit = self.fresh()
+        self.mounts(unit, ("/dev/sda1", unit.paths["stick"]))
+        for seconds in ("", "5", "129", "60;id"):
+            with self.subTest(seconds=seconds):
+                self.assertIn("SP16_WDT_TIMEOUT_SEC", self.refused(
+                    unit, "sp16", 1, "--app", "demo", env={"SP16_WDT_TIMEOUT_SEC": seconds}))
 
     def test_the_splash_is_named_only_when_the_app_has_one(self) -> None:
         for board in BOARDS:
