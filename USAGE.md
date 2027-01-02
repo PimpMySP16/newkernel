@@ -2,7 +2,9 @@
 
 > **Target Hardware:** Pioneer DJ TORAIZ SP-16 (`MCIMX6Q5EYM10AD`, `DWX3864`, stock `Linux 3.0.101-2790-gc248ed7`)  
 > **Release Baseline:** `v1.0.0` (`GPL-2.0-only`, [`CHANGELOG.md`](CHANGELOG.md), [`README.md`](README.md))  
-> **Zero-Flash Safety Guarantee:** `newkernel` boots Mainline `Linux 6.12.120-sp16` strictly inside volatile DDR3 RAM (`0x12000000`) from a removable FAT32 USB stick. It **never** flashes or mounts `/dev/mtd*`, `/dev/ubi*`, `/dev/mmcblk0*`, `/dev/subucom_spi0.0`, or `/dev/ttymxc1`. Unplugging the USB stick and power-cycling restores unmodified stock firmware immediately.
+> **Zero-Flash Safety Guarantee:** `newkernel` boots Mainline `Linux 6.12.120-sp16` strictly inside volatile DDR3 RAM (`0x12000000`) from a removable FAT32 USB stick. It **never** flashes or mounts `/dev/mtd*` or `/dev/ubi*`, and never writes to the raw `/dev/mmcblk0`, `/dev/subucom_spi0.0`, or `/dev/ttymxc1`. Unplugging the USB stick and power-cycling restores unmodified stock firmware immediately.
+>
+> **Your files:** an app start mounts the internal storage's file system (`/dev/mmcblk0p1`) read-write at `/mnt/emmc`, as the stock firmware does, also when the app is on a stick. Apps can change or delete the projects and samples there, and a power cycle does not undo that.
 
 ---
 
