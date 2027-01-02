@@ -196,3 +196,4 @@
 0222-usb-gadget-s1r72v27-reduce-in-tail-work.patch
 0185-usb-gadget-s1r72v27-check-bus-events-during-continuous-traffic.patch
 0158-spi-imx-let-the-caller-read-short-transfers.patch
+0241-misc-add-the-sp16-din-midi-thru-switch.patch
