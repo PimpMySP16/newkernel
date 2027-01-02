@@ -5,7 +5,7 @@ type: hil-report
 version: "1.0.0"
 status: active
 date: "2026-12-17"
-repository: "labestiaroot/newkernel"
+repository: "PimpMySP16/newkernel"
 verified_commits:
   - "5d18e50"
   - "e8da542"

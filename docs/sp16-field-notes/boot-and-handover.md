@@ -14,7 +14,7 @@ Stock U-Boot (NAND) → stock 3.0.101 kernel and its start script → either sto
 | A process with its working directory or an open file on `/mnt/emmc` also blocks the read-only remount and `umount` (seen: a network watcher script, `udhcpc`, `telnetd`, and a runner holding its log open). Kill or move them first, and check that the remount really succeeded. | measured | 2026-12-17 |
 | Order matters: a launcher that kills the network and SSH daemon **before** the read-only remount, and then fails the remount, leaves the unit unreachable until a power cycle. Remount first, tear down after. | inferred (code review of an older launcher) | 2026-12-17 |
 | Contract 0.2 essentials the init relies on: `sp16_app=<id> sp16_source=emmc\|usb sp16_folder=<session folder> sp16_contract=0.2 sp16_dev=ssh,http` on the 6.12 command line; the app is `<session>/apps/<id>/`; `k612.boots` and `ssh/authorized_keys` sit directly in the session folder; `HOME` is the app's data folder (`data=`, else `data/<id>`, else an existing `<id>-data`); `/run/sp16-next` written by the app becomes `bootmenu.next`. The launcher also passes `panic=10`. | contract text + #26 code | 2026-12-17 |
-| Test images must carry a working init. Images built from a `main` that still had the #21 app path hung on the unit (no eMMC mount, no network, the keeper kept feeding the watchdog, power cycle needed). See [#22](https://github.com/labestiaroot/newkernel/issues/22). | measured | 2026-12-17/18 |
+| Test images must carry a working init. Images built from a `main` that still had the #21 app path hung on the unit (no eMMC mount, no network, the keeper kept feeding the watchdog, power cycle needed). See [#22](https://github.com/PimpMySP16/newkernel/issues/22). | measured | 2026-12-17/18 |
 
 ## 2. Watchdog (WDOG1) behaviour
 
@@ -30,7 +30,7 @@ Stock U-Boot (NAND) → stock 3.0.101 kernel and its start script → either sto
 
 ## 3. The 6.12 restart path that works (#26)
 
-What the init's single `finish()` path does, in order (read from the code in [#26](https://github.com/labestiaroot/newkernel/pull/26)):
+What the init's single `finish()` path does, in order (read from the code in [#26](https://github.com/PimpMySP16/newkernel/pull/26)):
 
 1. Stop the app (TERM to its process group, 2 s, then KILL).
 2. **Arm a 60 s deadline** in the keeper (`sp16-wdog`, SIGUSR2): from here on, any hang in sync, remount or flush still ends in a reset.

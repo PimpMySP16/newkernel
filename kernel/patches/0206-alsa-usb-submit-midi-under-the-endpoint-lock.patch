@@ -1,0 +1,110 @@
+Subject: ALSA: usb: submit MIDI under the existing endpoint lock
+
+Both the write trigger and the completion callback update endpoint
+state and immediately reacquire the same lock to send pending data.
+Keep the lock for that submission. The error timer still takes the
+endpoint lock inside the disconnect lock. Leave timer scheduling and
+discard of disconnected output outside the endpoint lock.
+
+---
+--- a/sound/usb/midi.c
++++ b/sound/usb/midi.c
+@@ -277,32 +277,19 @@
+ 		ep->drain_urbs &= ~(1 << urb_index);
+ 		wake_up(&ep->drain_wait);
+ 	}
++	if (err >= 0 && !ep->umidi->disconnected)
++		snd_usbmidi_do_output(ep);
+ 	spin_unlock_irqrestore(&ep->buffer_lock, flags);
+-	if (err < 0) {
+-		if (err != -ENODEV)
+-			mod_timer(&ep->umidi->error_timer,
+-				  jiffies + ERROR_DELAY_JIFFIES);
+-		return;
+-	}
+-	snd_usbmidi_do_output(ep);
++	if (err < 0 && err != -ENODEV)
++		mod_timer(&ep->umidi->error_timer, jiffies + ERROR_DELAY_JIFFIES);
+ }
+ 
+-/*
+- * This is called when some data should be transferred to the device
+- * (from one or more substreams).
+- */
++/* The caller holds buffer_lock and has checked for disconnect. */
+ static void snd_usbmidi_do_output(struct snd_usb_midi_out_endpoint *ep)
+ {
+ 	unsigned int urb_index;
+ 	struct urb *urb;
+-	unsigned long flags;
+ 
+-	spin_lock_irqsave(&ep->buffer_lock, flags);
+-	if (ep->umidi->disconnected) {
+-		spin_unlock_irqrestore(&ep->buffer_lock, flags);
+-		return;
+-	}
+-
+ 	urb_index = ep->next_urb;
+ 	for (;;) {
+ 		if (!(ep->active_urbs & (1 << urb_index))) {
+@@ -325,7 +312,6 @@
+ 			break;
+ 	}
+ 	ep->next_urb = urb_index;
+-	spin_unlock_irqrestore(&ep->buffer_lock, flags);
+ }
+ 
+ /* called after transfers had been interrupted due to some USB error */
+@@ -350,8 +336,14 @@
+ 				snd_usbmidi_submit_urb(in->urbs[j], GFP_ATOMIC);
+ 			}
+ 		}
+-		if (umidi->endpoints[i].out)
+-			snd_usbmidi_do_output(umidi->endpoints[i].out);
++		if (umidi->endpoints[i].out) {
++			struct snd_usb_midi_out_endpoint *out = umidi->endpoints[i].out;
++			unsigned long flags;
++
++			spin_lock_irqsave(&out->buffer_lock, flags);
++			snd_usbmidi_do_output(out);
++			spin_unlock_irqrestore(&out->buffer_lock, flags);
++		}
+ 	}
+ 	spin_unlock(&umidi->disc_lock);
+ }
+@@ -1236,21 +1228,22 @@
+ 	 * The lock keeps it from clearing it for bytes that came since.
+ 	 */
+ 	spin_lock_irqsave(&ep->buffer_lock, flags);
+-	if (up)
+-		ep->active_ports |= 1U << (port->cable >> 4);
+-	else
++	if (!up) {
+ 		ep->active_ports &= ~(1U << (port->cable >> 4));
++		spin_unlock_irqrestore(&ep->buffer_lock, flags);
++		return;
++	}
++	ep->active_ports |= 1U << (port->cable >> 4);
++	if (ep->umidi->disconnected) {
++		spin_unlock_irqrestore(&ep->buffer_lock, flags);
++		/* gobble up remaining bytes to prevent wait in
++		 * snd_rawmidi_drain_output */
++		snd_rawmidi_proceed(port->substream);
++		return;
++	}
++	/* A worker would wait for everything urgent on this CPU */
++	snd_usbmidi_do_output(ep);
+ 	spin_unlock_irqrestore(&ep->buffer_lock, flags);
+-	if (up) {
+-		if (ep->umidi->disconnected) {
+-			/* gobble up remaining bytes to prevent wait in
+-			 * snd_rawmidi_drain_output */
+-			snd_rawmidi_proceed(substream);
+-			return;
+-		}
+-		/* A worker would wait for everything urgent on this CPU */
+-		snd_usbmidi_do_output(ep);
+-	}
+ }
+ 
+ static void snd_usbmidi_output_drain(struct snd_rawmidi_substream *substream)

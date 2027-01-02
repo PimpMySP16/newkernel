@@ -1,0 +1,64 @@
+Subject: fat: do not write a directory entry that has not changed
+
+Each fsync of a file or folder writes the sector with its directory entry if
+the inode is dirty. Adding, renaming or deleting something in a folder sets the
+time of the folder and marks it dirty. But FAT keeps that time in steps of two
+seconds. A program that changes a folder several times within a second and syncs
+it each time, to be safe against a power cut, thus writes the same sector with
+the same contents again and again.
+
+Compare the entry with the one in the buffer, and mark the buffer dirty only if
+it differs. If it does not, it is on the disk already, or its buffer is dirty or
+being written: sync_dirty_buffer() still writes the one and waits for the other.
+Report it if that write fails.
+
+An error of an earlier write clears the uptodate flag. Then sb_bread() reads the
+sector again, and an entry that did not get there differs, and is written.
+
+Mark the buffer dirty under inode_hash_lock. Else a second caller could find the
+entry of the first one, but the buffer still clean, and return too early.
+
+---
+--- a/fs/fat/inode.c
++++ b/fs/fat/inode.c
+@@ -855,7 +855,7 @@
+ 	struct super_block *sb = inode->i_sb;
+ 	struct msdos_sb_info *sbi = MSDOS_SB(sb);
+ 	struct buffer_head *bh;
+-	struct msdos_dir_entry *raw_entry;
++	struct msdos_dir_entry *raw_entry, old;
+ 	struct timespec64 mtime;
+ 	loff_t i_pos;
+ 	sector_t blocknr;
+@@ -884,6 +884,7 @@
+ 	}
+ 
+ 	raw_entry = &((struct msdos_dir_entry *) (bh->b_data))[offset];
++	old = *raw_entry;
+ 	if (S_ISDIR(inode->i_mode))
+ 		raw_entry->size = 0;
+ 	else
+@@ -901,11 +902,21 @@
+ 		fat_time_unix2fat(sbi, &MSDOS_I(inode)->i_crtime, &raw_entry->ctime,
+ 				  &raw_entry->cdate, &raw_entry->ctime_cs);
+ 	}
++	/*
++	 * An entry that is the same as before is on the disk, or in a buffer
++	 * that is dirty or being written. Mark a changed one under the lock, so
++	 * that no other caller finds it unchanged and the buffer still clean.
++	 */
++	if (memcmp(raw_entry, &old, sizeof(old)))
++		mark_buffer_dirty(bh);
+ 	spin_unlock(&sbi->inode_hash_lock);
+-	mark_buffer_dirty(bh);
+ 	err = 0;
+-	if (wait)
++	if (wait) {
+ 		err = sync_dirty_buffer(bh);
++		/* Somebody else may have written it, and failed. */
++		if (!err && !buffer_uptodate(bh))
++			err = -EIO;
++	}
+ 	brelse(bh);
+ 	return err;
+ }

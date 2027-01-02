@@ -439,7 +439,7 @@ int main(void)
 		polling_limit_us = limits[(k /= 3) % 2];
 		if (len % (width / 8))
 			continue;
-		if (words == 1 || (words <= 64 && hz >= 1500000 && polling_limit_us && gap <= 2000))
+		if (polling_limit_us && (words == 1 || (words <= 64 && hz >= 1500000 && gap <= 2000)))
 			want = 1;
 		else if (hz < 1000000 || !polling_limit_us || words > 64)
 			want = 0;

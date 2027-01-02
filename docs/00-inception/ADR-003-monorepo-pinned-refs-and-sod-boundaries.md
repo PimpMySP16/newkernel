@@ -37,7 +37,7 @@ Building an out-of-tree Linux `3.0.101` kernel loader (`kexec_ram.ko`), ARMv7 as
 
 ## 2. Architectural Decisions
 
-### 2.1 Single Monorepo (`labestiaroot/newkernel`, `GPL-2.0-only`)
+### 2.1 Single Monorepo (`PimpMySP16/newkernel`, `GPL-2.0-only`)
 - All components (`loader/`, `stub/`, `stock-kbuild/`, `kernel/`, `initramfs/`, `bootmenu-app/`, `tools/`, `toolchain/`, `tests/`, `docs/`) reside in a single monorepo under **`GPL-2.0-only`** matching Linux kernel module and kernel patch licensing.
 - Repository visibility remains **private** until the Wave 6 Red Team & Clean-Room Gate certifies zero `INV-FW-03` violations, zero `ZERO-FLASH` gaps, and 100% test/mutation compliance.
 

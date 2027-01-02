@@ -31,9 +31,10 @@ flowchart LR
 
 | Component | Included / Source | Contents & Notes |
 | :--- | :--- | :--- |
-| **Included in `newkernel` / Release Zip (`apps/live-kernel/`)** | Built by [`.github/workflows/release.yml`](.github/workflows/release.yml) or local build | `app.ini`, `launch-kernel.sh`, `hello_probe.ko`, `kexec_ram.ko`, `zImage-sp16-dtb` (`Linux 6.12.120` + `imx6q-toraiz-sp16.dtb` + minimal `/init` + `sp16-fb-postcode`, `sp16-ramoops-probe`, `sp16-rt-tune`), `imx6q-toraiz-sp16.dtb`, `locks/`, `SHA256SUMS.txt` |
+| **Included in `newkernel` / Release Zip (`apps/live-kernel/`)** | Built by [`.github/workflows/release.yml`](.github/workflows/release.yml) or local build | `app.ini`, `launch-kernel.sh`, `hello_probe.ko`, `kexec_ram.ko`, `zImage-sp16-dtb` (`Linux 6.12.120` + `imx6q-toraiz-sp16.dtb` + minimal `/init` + `sp16-fb-postcode`, `sp16-ramoops-probe`, `sp16-rt-tune`), `imx6q-toraiz-sp16.dtb`, `NO-SHELL.txt`, `locks/`, `SHA256SUMS.txt` |
 | **Provided Separately (`bootmenu 1.3.0`)** | User-supplied on FAT32 USB root | `autoexec.bin` on the root of your FAT32 MBR USB stick to launch the `apps/live-kernel/` folder app |
-| **Optional for Interactive SSH (`eth0`)** | BYO static `ARMv7` binaries at build time | Static `ARMv7` `busybox` (`/bin/sh`, `/sbin/ip`) & `dropbear` + your SSH public key passed via `SP16_ARM_BUSYBOX` / `SP16_ARM_DROPBEAR` when running [`kernel/build.sh`](kernel/build.sh) |
+| **Needed to start apps** | Your own static `ARMv7` `busybox`, at build time | The images from CI and the release zip have no shell: they boot, but an app start shows a red band and restarts to stock after 3 s. To start apps with `kernel=6.12`, build the image with `SP16_ARM_BUSYBOX` ([USAGE.md, 5.3](USAGE.md#53-busybox-for-app-starts-dropbear-for-ssh)) |
+| **Optional, for SSH (`eth0`)** | Your own static `ARMv7` `dropbear`, at build time | Needs `busybox` too. Pass `SP16_ARM_DROPBEAR` and your SSH public key (`SP16_DROPBEAR_KEYS`) to the same build |
 
 ---
 
@@ -65,7 +66,7 @@ Production SP-16 PCBs have no exposed UART header. Every stage paints an `800x48
 | **`3`** | **Magenta** | `/init` (`stage3_init`) mounted `/proc`, `/sys`, `/dev` & collected `ramoops` |
 | **`4`** | **Yellow** | `eth0` (`LAN8720A-CP`, `${SP16_IP}`) network interface configured |
 | **`5`** | **Green** | Userspace ready (Dropbear SSH listening when bundled) |
-| **`ERR`** | **Red** | Fatal preflight / mount / init failure (preserved in `ramoops`, `WDOG1` recovers) |
+| **`ERR`** | **Red** | Fatal preflight / mount / init failure (preserved in `ramoops`, `WDOG1` recovers). An image without a shell ends here too (`NO-SHELL.txt`) |
 
 An app start shows no bands, so the user does not see debug output. `launch-kernel.sh --bands` shows the loader's bands again.
 

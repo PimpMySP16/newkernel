@@ -34,6 +34,7 @@ jobs:
       has_loader: ${{ steps.wave-gates.outputs.has_loader }}
       has_kernel: ${{ steps.wave-gates.outputs.has_kernel }}
       has_qemu_smoke: ${{ steps.wave-gates.outputs.has_qemu_smoke }}
+      docs_only: ${{ steps.path-gates.outputs.docs_only }}
       run_stock_and_loader: ${{ steps.path-gates.outputs.run_stock_and_loader }}
       run_kernel_6_12: ${{ steps.path-gates.outputs.run_kernel_6_12 }}
       run_sanitizers: ${{ steps.path-gates.outputs.run_sanitizers }}
@@ -48,6 +49,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PUSH_BEFORE: ${{ github.event.before }}
@@ -72,7 +74,30 @@ jobs:
                   with open(path, "a", encoding="utf-8") as fh:
                       fh.write("\n".join(lines) + "\n")
 
+          def pull_paths(pages):
+              # A rename into docs still removes the old source file.
+              paths = []
+              count = 0
+              for page in pages:
+                  if not isinstance(page, list):
+                      raise ValueError("invalid pull request files page")
+                  for item in page:
+                      count += 1
+                      paths.append(item["filename"])
+                      if item.get("status") == "renamed" or "previous_filename" in item:
+                          paths.append(item["previous_filename"])
+              if not all(isinstance(p, str) and p for p in paths):
+                  raise ValueError("missing changed path")
+              expected = os.environ.get("CHANGED_FILES")
+              if expected and count != int(expected):
+                  raise ValueError("incomplete pull request files list")
+              return paths
+
+          def is_doc(path):
+              return path.endswith(".md") or (path.startswith("docs/") and path.endswith(".txt"))
+
           def set_all(value, reason):
+              out("docs_only", False)
               for key in ("run_stock_and_loader", "run_kernel_6_12", "run_sanitizers"):
                   out(key, value)
               lines = [
@@ -90,6 +115,7 @@ jobs:
               event = os.environ.get("EVENT_NAME", "")
               dispatch_mode = os.environ.get("DISPATCH_MODE", "").strip()
               if event == "workflow_dispatch" and dispatch_mode == "warm-ccache-6-12":
+                  out("docs_only", False)
                   out("run_stock_and_loader", False)
                   out("run_kernel_6_12", True)
                   out("run_sanitizers", False)
@@ -126,15 +152,7 @@ jobs:
                           capture_output=True,
                           text=True,
                       )
-                      pages = json.loads(result.stdout)
-                      files = []
-                      for page in pages:
-                          if isinstance(page, list):
-                              for item in page:
-                                  if isinstance(item, dict):
-                                      name = item.get("filename")
-                                      if isinstance(name, str) and name:
-                                          files.append(name)
+                      files = pull_paths(json.loads(result.stdout))
                   except Exception as exc:
                       print(f"path-gates gh api failed, trying git diff fallback: {exc}", file=sys.stderr)
 
@@ -151,12 +169,12 @@ jobs:
                               text=True,
                           )
                           diff = subprocess.run(
-                              ["git", "diff", "--name-only", base_sha, head_sha],
+                              ["git", "diff", "--no-renames", "--name-only", "-z", base_sha, head_sha],
                               check=True,
                               capture_output=True,
                               text=True,
                           )
-                          files = [ln.strip() for ln in diff.stdout.splitlines() if ln.strip()]
+                          files = [p for p in diff.stdout.split("\0") if p]
                           print(f"path-gates git diff fallback: {len(files)} changed file(s)", file=sys.stderr)
                       except Exception as exc:
                           print(f"path-gates git diff fallback failed: {exc}", file=sys.stderr)
@@ -180,7 +198,7 @@ jobs:
                               text=True,
                           )
                           diff = subprocess.run(
-                              ["git", "diff-tree", "--no-commit-id", "--name-only", "-r", push_after],
+                              ["git", "diff-tree", "--no-commit-id", "--no-renames", "--name-only", "-z", "-r", push_after],
                               check=True,
                               capture_output=True,
                               text=True,
@@ -194,27 +212,34 @@ jobs:
                               text=True,
                           )
                           diff = subprocess.run(
-                              ["git", "diff", "--name-only", push_before, push_after],
+                              ["git", "diff", "--no-renames", "--name-only", "-z", push_before, push_after],
                               check=True,
                               capture_output=True,
                               text=True,
                           )
-                      files = [ln.strip() for ln in diff.stdout.splitlines() if ln.strip()]
+                      files = [p for p in diff.stdout.split("\0") if p]
                       print(f"path-gates push diff: {len(files)} changed file(s)", file=sys.stderr)
                   except Exception as exc:
                       print(f"path-gates push git diff failed: {exc}", file=sys.stderr)
                       set_all(True, "push git diff error; fail-safe run all heavy jobs")
                       return
 
+              if not files:
+                  set_all(True, "no reliable changed paths")
+                  return
+              build_paths = [path for path in files if not is_doc(path)]
+              docs_only = not build_paths
+
               stock_re = re.compile(r"^(stock-kbuild/|loader/|stub/|bootmenu-app/|\.github/workflows/ci\.yml|VERSION)")
               kernel_re = re.compile(r"^(kernel/|stock-kbuild/(check_djs_layout|extract_symvers|qemu_djs)\.py$|stock-kbuild/upstream-ref\.lock\.json$|tools/check-board-image\.py$|initramfs/|bootmenu-app/|tests/qemu-smoke\.sh|\.github/workflows/ci\.yml|VERSION)")
               san_re = re.compile(r"^(loader/|stub/|initramfs/|\.github/workflows/ci\.yml)")
               san_suffixes = (".c", ".h", "Makefile")
 
-              run_stock_and_loader = any(stock_re.match(name) for name in files)
-              run_kernel_6_12 = any(kernel_re.match(name) for name in files)
-              run_sanitizers = any(san_re.match(name) or name.endswith(san_suffixes) for name in files)
+              run_stock_and_loader = any(stock_re.match(name) for name in build_paths)
+              run_kernel_6_12 = any(kernel_re.match(name) for name in build_paths)
+              run_sanitizers = any(san_re.match(name) or name.endswith(san_suffixes) for name in build_paths)
 
+              out("docs_only", docs_only)
               out("run_stock_and_loader", run_stock_and_loader)
               out("run_kernel_6_12", run_kernel_6_12)
               out("run_sanitizers", run_sanitizers)
@@ -222,6 +247,7 @@ jobs:
               lines = [
                   "### CI path gates",
                   f"- Changed files: **{len(files)}**",
+                  f"- docs_only: **{str(docs_only).lower()}**",
                   f"- run_stock_and_loader: **{str(run_stock_and_loader).lower()}**",
                   f"- run_kernel_6_12: **{str(run_kernel_6_12).lower()}**",
                   f"- run_sanitizers: **{str(run_sanitizers).lower()}**",
@@ -234,12 +260,7 @@ jobs:
                   main()
               except Exception as exc:
                   print(f"path-gates ultimate fallback: {exc}", file=sys.stderr)
-                  out_path = os.environ.get("GITHUB_OUTPUT")
-                  if out_path:
-                      with open(out_path, "a", encoding="utf-8") as fh:
-                          for key in ("run_stock_and_loader", "run_kernel_6_12", "run_sanitizers"):
-                              fh.write(f"{key}=true\n")
-                  sys.exit(0)
+                  set_all(True, "unexpected path filter error")
           PY
 
       - name: Verify VERSION and CHANGELOG
@@ -250,7 +271,7 @@ jobs:
       - name: Compile Python host tools
         run: |
           shopt -s nullglob
-          py_files=(tools/*.py stock-kbuild/*.py loader/*.py tests/*.py)
+          py_files=(.github/*.py tools/*.py stock-kbuild/*.py loader/*.py tests/*.py)
           if [ ${#py_files[@]} -gt 0 ]; then
             python3 -m py_compile "${py_files[@]}"
           fi
@@ -276,6 +297,12 @@ jobs:
 
       - name: Verify relative Markdown links
         run: python3 tools/check-markdown-links.py --root .
+
+      - name: Check required firmware documentation on docs-only changes
+        if: steps.path-gates.outputs.docs_only == 'true'
+        run: |
+          PYTHONPATH=tests python3 -m unittest -v \
+            test_wave8_silicon_audio.TestWave8Stage5BRegressions.test_stage5b_kernel_firmware_artifacts_and_no_bins
 
       - name: Detect staged Wave 1-4 manifests
         id: wave-gates
@@ -313,7 +340,7 @@ jobs:
   tests:
     name: Repository test suite
     needs: [lint, cleanroom]
-    if: needs.lint.outputs.run_stock_and_loader != 'true' || needs.lint.outputs.run_kernel_6_12 != 'true'
+    if: needs.lint.outputs.docs_only != 'true' && (needs.lint.outputs.run_stock_and_loader != 'true' || needs.lint.outputs.run_kernel_6_12 != 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -321,7 +348,16 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends busybox-static gcc gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi libc6-dev-armel-cross gcc-arm-linux-gnueabihf libc6-dev-armhf-cross device-tree-compiler
+          sudo apt-get install -y --no-install-recommends \
+            busybox-static bsdextrautils python3-yaml gcc make kmod \
+            gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi libc6-dev-armel-cross \
+            gcc-arm-linux-gnueabihf libc6-dev-armhf-cross device-tree-compiler \
+            bc bison flex libelf-dev libssl-dev xz-utils
+      - name: Cache Linux 6.12 LTS source tarball
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: work/cache
+          key: mainline-6.12-tarball-${{ hashFiles('kernel/upstream-ref.lock.json') }}
       - name: Build Stage 2-5 diagnostic and RT host tools
         run: |
           make -C initramfs/fb_postcode BUILD_DIR=../../work/build-diag clean all
@@ -334,7 +370,7 @@ jobs:
           [ -x work/build-diag/sp16-rt-tune ]
           [ -z "$(git status --short initramfs/ bootmenu-app/)" ]
       - name: Run test suite
-        run: sh tests/run-all.sh
+        run: python3 .github/run-suite.py tests/run-all.sh
 
   sanitizers:
     name: ASan + UBSan C99 (${{ matrix.compiler }})
@@ -531,23 +567,11 @@ jobs:
           ccache -z
           export SP16_WORK_DIR="$CCACHE_BASEDIR"
           CACHE_DIR="${PWD}/work/cache" OUT_DIR="${PWD}/out" sh kernel/build.sh
-          # Only this job has the kernel source, so a skip here is a missing check.
-          PYTHONPATH=tests python3 -m unittest -v \
-            test_board_gpu_power \
-            test_board_hw_pins \
-            test_board_image \
-            test_config_dynticks \
-            test_config_min \
-            test_djs_peripherals \
-            > "$CCACHE_BASEDIR/source-tests.log" 2>&1 || { cat "$CCACHE_BASEDIR/source-tests.log"; exit 1; }
-          cat "$CCACHE_BASEDIR/source-tests.log"
-          if grep -q '^OK (.*skipped=' "$CCACHE_BASEDIR/source-tests.log"; then
-            echo "::error::a kernel source test was skipped"
-            exit 1
-          fi
+          # The suite checks the pinned, patched sources once in tests or artifact-verify.
           [ -s out/imx6q-toraiz-sp16.dtb ]
           [ -s out/imx6q-djs1000.dtb ]
           [ -s out/imx6q-djs1000-peripherals.dtb ]
+          cat out/NO-SHELL.txt >> "$GITHUB_STEP_SUMMARY"
           python3 tools/check-board-image.py out/zImage-sp16-dtb out/zImage-djs1000-dtb out/zImage-djs1000-peripherals-dtb
           ls -lh out/
           ccache -s
@@ -576,6 +600,7 @@ jobs:
             out/imx6q-djs1000.dtb
             out/zImage-djs1000-peripherals-dtb
             out/imx6q-djs1000-peripherals.dtb
+            out/NO-SHELL.txt
           retention-days: 14
           if-no-files-found: error
 
@@ -590,7 +615,16 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends busybox-static gcc gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi libc6-dev-armel-cross gcc-arm-linux-gnueabihf libc6-dev-armhf-cross device-tree-compiler kmod
+          sudo apt-get install -y --no-install-recommends \
+            busybox-static bsdextrautils python3-yaml gcc make kmod \
+            gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi libc6-dev-armel-cross \
+            gcc-arm-linux-gnueabihf libc6-dev-armhf-cross device-tree-compiler \
+            bc bison flex libelf-dev libssl-dev xz-utils
+      - name: Cache Linux 6.12 LTS source tarball
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: work/cache
+          key: mainline-6.12-tarball-${{ hashFiles('kernel/upstream-ref.lock.json') }}
       - name: Download Stage 0 hello_probe.ko artifact
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -619,7 +653,7 @@ jobs:
             [ -s "$art" ] || { echo "::error::Missing staged artifact: $art"; exit 1; }
           done
           python3 tools/check-board-image.py out/zImage-sp16-dtb out/zImage-djs1000-dtb out/zImage-djs1000-peripherals-dtb
-          sh tests/run-all.sh
+          python3 .github/run-suite.py tests/run-all.sh
           python3 tools/check-cleanroom.py --root .
           {
             echo "### Artifact Verification Scorecard"
@@ -683,6 +717,7 @@ jobs:
     env:
       EVENT_NAME: ${{ github.event_name }}
       DISPATCH_MODE: ${{ inputs.mode }}
+      DOCS_ONLY: ${{ needs.lint.outputs.docs_only }}
       RES_LINT: ${{ needs.lint.result }}
       RES_CLEANROOM: ${{ needs.cleanroom.result }}
       RES_TESTS: ${{ needs.tests.result }}
@@ -740,6 +775,8 @@ jobs:
               echo "::error::warm-ccache-6-12 requires kernel-6-12 to succeed (got $RES_KERNEL_6_12)"
               fail=1
             fi
+          elif [ "$DOCS_ONLY" = "true" ] && { [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "push" ]; }; then
+            echo "Documentation only. Lint, links and clean-room checks apply." >> "$GITHUB_STEP_SUMMARY"
           elif [ "$RES_TESTS" != "success" ] && [ "$RES_ARTIFACT_VERIFY" != "success" ]; then
             echo "::error::neither tests nor artifact-verify succeeded (tests=$RES_TESTS artifact-verify=$RES_ARTIFACT_VERIFY)"
             fail=1

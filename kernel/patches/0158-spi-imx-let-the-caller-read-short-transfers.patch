@@ -14,6 +14,8 @@ before. If the word does not come in that time, the caller sleeps until it does.
 A transfer of a single word needs no polling: the caller sleeps until the word
 has been received.
 
+With polling_limit_us=0 every transfer is done as before.
+
 After a timeout, switch the interrupt off. It could end the next transfer.
 
 ---
@@ -87,7 +89,7 @@ After a timeout, switch the interrupt off. It could end the next transfer.
 +	 * 32 bits take no longer than polling_limit_us. A single word is awaited
 +	 * with "receive ready".
 +	 */
-+	spi_imx->whole = !spi_imx->count && (spi_imx->txfifo == 1 ||
++	spi_imx->whole = polling_limit_us && !spi_imx->count && (spi_imx->txfifo == 1 ||
 +			 (u64)spi_imx->spi_bus_clk * polling_limit_us >= 32 * USEC_PER_SEC);
 +	spi_imx->devtype_data->intctrl(spi_imx, spi_imx->whole && spi_imx->txfifo == 1 ?
 +				       MXC_INT_RR : MXC_INT_TE);

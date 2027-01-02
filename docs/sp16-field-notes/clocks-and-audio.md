@@ -1,6 +1,6 @@
 # Clocks and audio
 
-The audio setup that is merged on `main` came from [#14](https://github.com/labestiaroot/newkernel/pull/14), and the clock section of [`HIL-WAVE7-REPORT.md`](../HIL-WAVE7-REPORT.md) (5.1) already states the result. This file keeps the evidence and the traps around it. Labels are explained in the [README](./README.md).
+The audio setup that is merged on `main` came from [#14](https://github.com/PimpMySP16/newkernel/pull/14), and the clock section of [`HIL-WAVE7-REPORT.md`](../HIL-WAVE7-REPORT.md) (5.1) already states the result. This file keeps the evidence and the traps around it. Labels are explained in the [README](./README.md).
 
 ## 1. The audio clock
 

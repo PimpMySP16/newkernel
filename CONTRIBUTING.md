@@ -35,7 +35,7 @@ See [`docs/DEV-GROUP-ROADMAP.md`](docs/DEV-GROUP-ROADMAP.md) for active workstre
 
 ## 3. Pull Requests, Drafts & GitHub Native Auto-Merge
 
-`labestiaroot/newkernel` is a public repository using **GitHub Native Auto-Merge** (`allow_auto_merge: true`, `allow_update_branch: true`, `delete_branch_on_merge: true`), governed by the active **`main-protection`** Repository Ruleset (blocks direct pushes, force-pushes, and deletion of `main`, and requires a Pull Request plus the mandatory **`CI Gate`** status check):
+`PimpMySP16/newkernel` is a public repository using **GitHub Native Auto-Merge** (`allow_auto_merge: true`, `allow_update_branch: true`, `delete_branch_on_merge: true`), governed by the active **`main-protection`** Repository Ruleset (blocks direct pushes, force-pushes, and deletion of `main`, and requires a Pull Request plus the mandatory **`CI Gate`** status check):
 
 - **Core Devteam Workflow (`write` / `admin` Only):** Only the core devteam (`labestiaroot`, `hdslave`, `Tristantinus`, `jpanneton`) holds `write`/`admin` permissions. Core maintainers open PRs from branches in the main repository and click **Enable auto-merge** (or run `gh pr merge --auto --squash`) so GitHub automatically squash-merges and deletes the branch once **`CI Gate`** passes.
 - **Draft PRs & Immediate Merge:** Open work-in-progress PRs as **Draft PRs** to hold them. Transitioning a Draft PR to **Ready for review** while **`CI Gate`** is already green triggers an immediate native merge without re-running CI, and the native merge automatically dispatches `on: push` on `main`, keeping `ccache` warm.
@@ -44,13 +44,17 @@ See [`docs/DEV-GROUP-ROADMAP.md`](docs/DEV-GROUP-ROADMAP.md) for active workstre
 
 ---
 
-## 4. 10-Job CI/CD Pipeline & Test Maintenance
+## 4. CI checks and test maintenance
 
-Every push to `main` and every PR runs the **10-job CI pipeline** in [`.github/workflows/ci.yml`](.github/workflows/ci.yml):
+[CI](.github/workflows/ci.yml) runs on every pull request and push to `main`. The required **CI Gate** checks the results for the selected jobs.
+
+- **Documentation only.** If every changed path is a Markdown file (`.md`) or a `.txt` file under `docs/`, CI runs lint, links, the firmware documentation check and the clean-room scan. A rename counts both the old and new paths.
+- **Code or mixed changes.** CI runs the [repository suite](tests/README.md) once. When both kernel builds run, `artifact-verify` runs the suite against the staged images. Otherwise `tests` runs it. Both paths prepare the pinned, patched kernel sources and reject skipped tests.
+- **Unknown changes.** If CI cannot get a reliable file list, it runs full certification. A manual **full** run also requests full certification.
 
 | Job(s) | Count | Scope |
 | :--- | :---: | :--- |
-| `lint` | `1` | `VERSION` vs `CHANGELOG.md` (`1.1.0`), `py_compile`, JSON locks, `sh -n` + `shellcheck`, relative Markdown links |
+| `lint` | `1` | `VERSION` vs `CHANGELOG.md`, `py_compile`, JSON locks, `sh -n` + `shellcheck`, relative Markdown links |
 | `cleanroom` | `1` | `INV-FW-03` clean-room scanner (`tools/check-cleanroom.py`) |
 | `tests` | `1` | Host C99 diagnostic builds (`work/build-diag`) + `sh tests/run-all.sh` |
 | `sanitizers` (`gcc`, `clang`) | `2` | ASan + UBSan C99 compilation and smoke runs (`kexec_validate.o`, `sp16-fb-postcode`, `sp16-ramoops-probe`, `sp16-rt-tune`, `stage3_init`) |
@@ -59,6 +63,7 @@ Every push to `main` and every PR runs the **10-job CI pipeline** in [`.github/w
 | `kernel-6-12` | `1` | Mainline `6.12.120` `zImage-sp16-dtb` (`<= 16 MiB`) + `imx6q-toraiz-sp16.dtb` + embedded `initramfs` |
 | `artifact-verify` | `1` | Downloads staged `out/` artifacts, runs `sh tests/run-all.sh` live artifact checks + `INV-FW-03` scan |
 | `qemu-smoke` | `1` | `2` consecutive ARMv7 `sabrelite` QEMU boots (`tests/qemu-smoke.sh`) |
+| `ci-gate` | `1` | Requires lint and clean-room success, rejects failed or cancelled jobs and enforces the suite requirement for code changes |
 
 ### Test Maintenance Rule
 - **Keep `tests/` in sync** whenever behavior, DTS nodes, kernel configs, boot contracts, or CLI flags change — **OR explicitly flag in the PR description** that a companion QA PR will follow.

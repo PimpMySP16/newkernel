@@ -1,0 +1,66 @@
+Subject: ALSA: usb: classify MIDI data before system status
+
+The output loop runs with interrupts disabled. Keep the real-time
+case first and let data bytes reach the running-status parser with
+one test of the status bit. Only status bytes need the extra test
+for a system command. Preserve the states across real-time bytes.
+
+Reserve the four bytes for a standard event before writing its
+payload. This lets the compiler reuse the transfer length even
+when it cannot rule out aliasing through the byte stores. The
+endpoint lock covers the whole operation, and the caller submits
+the URB only after packetization.
+
+---
+--- a/sound/usb/midi.c
++++ b/sound/usb/midi.c
+@@ -568,14 +568,13 @@
+ 					       uint8_t p1, uint8_t p2,
+ 					       uint8_t p3)
+ {
+-
+-	uint8_t *buf =
+-		(uint8_t *)urb->transfer_buffer + urb->transfer_buffer_length;
++	uint8_t *buf = urb->transfer_buffer + urb->transfer_buffer_length;
++
++	urb->transfer_buffer_length += 4;
+ 	buf[0] = p0;
+ 	buf[1] = p1;
+ 	buf[2] = p2;
+ 	buf[3] = p3;
+-	urb->transfer_buffer_length += 4;
+ }
+ 
+ /*
+@@ -607,7 +606,17 @@
+ 
+ 	if (b >= 0xf8) {
+ 		output_packet(urb, p0 | 0x0f, b, 0, 0);
+-	} else if (b >= 0xf0) {
++	} else if (b >= 0x80) {
++		if (b < 0xf0) {
++			port->data[0] = b;
++			/* Program change and channel pressure take one byte. */
++			if ((b & 0xe0) == 0xc0)
++				port->state = STATE_1PARAM;
++			else
++				port->state = STATE_2PARAM_1;
++			return;
++		}
++
+ 		switch (b) {
+ 		case 0xf0:
+ 			port->data[0] = b;
+@@ -647,12 +656,6 @@
+ 			port->state = STATE_UNKNOWN;
+ 			break;
+ 		}
+-	} else if (b >= 0x80) {
+-		port->data[0] = b;
+-		if (b >= 0xc0 && b <= 0xdf)
+-			port->state = STATE_1PARAM;
+-		else
+-			port->state = STATE_2PARAM_1;
+ 	} else { /* b < 0x80 */
+ 		switch (port->state) {
+ 		case STATE_1PARAM:

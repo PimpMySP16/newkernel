@@ -7,13 +7,13 @@ Written down so the same mistakes are not made twice. Each entry says what we be
 - **What we believed:** our first clock notes read stock's live CCM/ANATOP correctly (PLL4 bypassed, SSIs undivided) but concluded the SSI root was the 22.5792 MHz crystal, and the first 6.12 DTS used 22579200.
 - **How we found out:** stock's SSI dividers (PM=1 on SSI1, PM=7 on SSI2) give 44.1 kHz only from 45.1584 MHz, and stock measures 44,099.85 Hz. The schematic later showed the CY2302 doubler.
 - **Then a second wrong turn:** the first 6.12 run measured 22,049.9 Hz with the clock and dividers equal to stock. We suspected the clock again. The real cause was stale dual-FIFO bits from stock (patch 0006, see [`clocks-and-audio.md`](./clocks-and-audio.md)).
-- **The same question came up again in review** and was settled with the register dump, the measured rates and the schematic ([#23](https://github.com/labestiaroot/newkernel/issues/23)); `main` has 45.1584 MHz with PLL4 bypassed.
+- **The same question came up again in review** and was settled with the register dump, the measured rates and the schematic ([#23](https://github.com/PimpMySP16/newkernel/issues/23)); `main` has 45.1584 MHz with PLL4 bypassed.
 - **Lesson:** a clock rate reported by a clock framework is the number it was told, not a measurement. Measure the sample rate.
 
 ## 2. The engine bench without samples (2026-12-18)
 
 - **What happened:** the first 6.12 run of the static engine bench gave 143 µs per block, "2.5 × faster than stock". The project's sample paths did not resolve on 6.12 (the eMMC was mounted elsewhere), so no samples loaded and the engine rendered almost nothing.
-- **Correction:** re-run with the eMMC bound where the paths expect it: 365 µs vs stock's 372, i.e. the same speed. One arm (stock-like L2 settings alone) was never re-run and has no valid result ([#25](https://github.com/labestiaroot/newkernel/pull/25), flaw F1).
+- **Correction:** re-run with the eMMC bound where the paths expect it: 365 µs vs stock's 372, i.e. the same speed. One arm (stock-like L2 settings alone) was never re-run and has no valid result ([#25](https://github.com/PimpMySP16/newkernel/pull/25), flaw F1).
 - **Lesson:** check the bench's "missing samples" line before reading its numbers.
 
 ## 3. Reading the GPC PGC registers (2026-12-18)
@@ -53,7 +53,7 @@ Written down so the same mistakes are not made twice. Each entry says what we be
 
 ## 9. A test image with an init that hangs (2026-12-17/18)
 
-- **What happened:** an image built from `main` for reviewing another change still carried the #21 app path, which stops before the eMMC mount and network on hardware ([#22](https://github.com/labestiaroot/newkernel/issues/22)). The unit sat in 6.12 until a power cycle.
+- **What happened:** an image built from `main` for reviewing another change still carried the #21 app path, which stops before the eMMC mount and network on hardware ([#22](https://github.com/PimpMySP16/newkernel/issues/22)). The unit sat in 6.12 until a power cycle.
 - **Lesson:** every hardware test image needs a known-good init, whatever else it tests.
 
 ## 10. fsck on a mounted volume (2026-12-17)
@@ -63,7 +63,7 @@ Written down so the same mistakes are not made twice. Each entry says what we be
 
 ## 11. Measurement flaws we caught later (2026-12-18)
 
-- The first stock-vs-6.12 app A/B used two different app commits and PLAY by hand. Repeated with one source tree and self-play ([#25](https://github.com/labestiaroot/newkernel/pull/25) F2).
+- The first stock-vs-6.12 app A/B used two different app commits and PLAY by hand. Repeated with one source tree and self-play ([#25](https://github.com/PimpMySP16/newkernel/pull/25) F2).
 - A "CPU drawing on stock" run used a switch compiled only into the 6.12 build, so it was really a GPU-drawing repeat (F4).
 - Part of the hardening-off gain was the profiler's own clock marks getting cheaper (`ARM_PAN`); compare net figures.
 - Moving the SDMA interrupt to the audio core looked like a good idea and made it worse.

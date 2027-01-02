@@ -6,14 +6,14 @@ version: "1.0.0"
 status: completed
 date: "2026-12-06"
 branch: "w6/forensic-qa-redteam-release"
-repository: "labestiaroot/newkernel"
+repository: "PimpMySP16/newkernel"
 license: "GPL-2.0-only"
 clean_room_policy: "INV-FW-03"
 ---
 
 # Wave 6 Forensic QA, Chaos, Mutation & Red Team Certification Report (`v1.0.0`)
 
-> **Release Target:** `labestiaroot/newkernel` · **`VERSION = 1.0.0`** · **`GPL-2.0-only`** ([`LICENSE`](../../LICENSE))  
+> **Release Target:** `PimpMySP16/newkernel` · **`VERSION = 1.0.0`** · **`GPL-2.0-only`** ([`LICENSE`](../../LICENSE))\
 > **Architecture:** Strategy A — Zero-Flash Volatile DRAM Boot (`bootmenu` -> `launch-kernel.sh` -> `kexec_ram.ko` -> ARMv7 `1:1` stub -> Mainline `Linux 6.12.120-sp16` + embedded `initramfs`)  
 > **Governance & Contracts:** [`PRD.md`](../00-inception/PRD.md) · [`LOADER-ABI-CONTRACT.md`](../00-inception/LOADER-ABI-CONTRACT.md) · [`THREAT-MODEL.md`](../00-inception/THREAT-MODEL.md) · [`SPEC-TO-TEST-MATRIX.md`](../00-inception/SPEC-TO-TEST-MATRIX.md) · [`USER-WORKFLOW-MATRIX.md`](../00-inception/USER-WORKFLOW-MATRIX.md) · [`ROADMAP.md`](../ROADMAP.md)  
 > **Clean-Room Law (`INV-FW-03`):** Zero RFC 1918 literal IPs, real MACs, OCOTP serials, local host paths, or `dm-crypt` key filenames/bytes anywhere in repo, history, or binaries.
@@ -131,11 +131,11 @@ All 12 catalog mutant families (`M-01..M-12`, decomposed into `31` concrete sub-
 
 > [!CAUTION]
 > **Visibility Status: `PRIVATE` RETAINED (`NO-GO` for flipping existing `origin` public directly).**  
-> Although `HEAD`, all `11` local commits, and all compiled `out/` binaries contain `0` `INV-FW-03` leaks, the existing GitHub remote `origin` (`labestiaroot/newkernel`) retains a server-managed pull-request ref **`refs/pull/1/head`** pointing to commit **`a27a9ae564a3cc9122b5d655ce4db8b70c5a8f87`** (parent **`9e76650f9301`**), which cannot be deleted by force-pushing local branches.
+> Although `HEAD`, all `11` local commits, and all compiled `out/` binaries contain `0` `INV-FW-03` leaks, the existing GitHub remote `origin` (`PimpMySP16/newkernel`) retains a server-managed pull-request ref **`refs/pull/1/head`** pointing to commit **`a27a9ae564a3cc9122b5d655ce4db8b70c5a8f87`** (parent **`9e76650f9301`**), which cannot be deleted by force-pushing local branches.
 
 **Mandatory Remediation Before Making Repository Public:**
 1. **Option A (Recommended Clean Cut):** Create a fresh repository (`0` `refs/pull/*` history) and push only the verified clean `main` branch and `v1.0.0` tag.
-2. **Option B (GitHub Support GC):** Request GitHub Support to remove/garbage-collect server-managed PR ref `refs/pull/1/head` on `labestiaroot/newkernel`, verify `git ls-remote origin` returns zero `refs/pull/*`, and only then flip repository visibility to public.
+2. **Option B (GitHub Support GC):** Request GitHub Support to remove/garbage-collect server-managed PR ref `refs/pull/1/head` on `PimpMySP16/newkernel`, verify `git ls-remote origin` returns zero `refs/pull/*`, and only then flip repository visibility to public.
 
 ---
 

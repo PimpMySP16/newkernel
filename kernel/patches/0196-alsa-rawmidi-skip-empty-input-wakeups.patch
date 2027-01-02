@@ -1,0 +1,133 @@
+Subject: ALSA: rawmidi: skip input wakeups that nobody waits for
+
+A reader that never waits has no entry in the queue, yet every incoming
+MIDI event took the lock of the queue. Look first, with the barrier that
+pairs with poll_wait(). A blocking read checks and enters the queue under
+the substream lock, which the receiver holds, too.
+
+Build a record with a time stamp in the ring instead of on the stack.
+Poll looks its two streams up once.
+
+---
+--- a/sound/core/rawmidi.c
++++ b/sound/core/rawmidi.c
+@@ -1160,34 +1160,44 @@
+ 			const unsigned char *buffer, int src_count, const struct timespec64 *tstamp)
+ {
+ 	struct snd_rawmidi_runtime *runtime = substream->runtime;
+-	struct snd_rawmidi_framing_tstamp *dest_ptr;
+-	struct snd_rawmidi_framing_tstamp frame = { .tv_sec = tstamp->tv_sec, .tv_nsec = tstamp->tv_nsec };
++	struct snd_rawmidi_framing_tstamp *frame;
+ 	int orig_count = src_count;
+-	int frame_size = sizeof(struct snd_rawmidi_framing_tstamp);
+-	int align = get_align(runtime);
++	int frame_size = sizeof(*frame);
+ 
+ 	BUILD_BUG_ON(frame_size != 0x20);
+ 	if (snd_BUG_ON((runtime->hw_ptr & 0x1f) != 0))
+ 		return -EINVAL;
+ 
+-	while (src_count > align) {
++	/* The caller aligned the count and each full payload is 16 bytes. */
++	while (src_count > 0) {
++		int length = min(src_count, SNDRV_RAWMIDI_FRAMING_DATA_LENGTH);
++
+ 		if ((int)(runtime->buffer_size - runtime->avail) < frame_size) {
+ 			runtime->xruns += src_count;
+ 			break;
+ 		}
+-		if (src_count >= SNDRV_RAWMIDI_FRAMING_DATA_LENGTH)
+-			frame.length = SNDRV_RAWMIDI_FRAMING_DATA_LENGTH;
+-		else {
+-			frame.length = get_aligned_size(runtime, src_count);
+-			if (!frame.length)
+-				break;
+-			memset(frame.data, 0, SNDRV_RAWMIDI_FRAMING_DATA_LENGTH);
++		frame = (void *)(runtime->buffer + runtime->hw_ptr);
++		if (length == 1) {
++			/* One clock byte. Clear every unused byte in the record. */
++			*frame = (struct snd_rawmidi_framing_tstamp) {
++				.length = 1,
++				.tv_sec = tstamp->tv_sec,
++				.tv_nsec = tstamp->tv_nsec,
++				.data = { *buffer },
++			};
++		} else {
++			frame->frame_type = 0;
++			frame->length = length;
++			memset(frame->reserved, 0, sizeof(frame->reserved));
++			frame->tv_sec = tstamp->tv_sec;
++			frame->tv_nsec = tstamp->tv_nsec;
++			memcpy(frame->data, buffer, length);
++			if (length < sizeof(frame->data))
++				memset(frame->data + length, 0,
++				       sizeof(frame->data) - length);
+ 		}
+-		memcpy(frame.data, buffer, frame.length);
+-		buffer += frame.length;
+-		src_count -= frame.length;
+-		dest_ptr = (struct snd_rawmidi_framing_tstamp *) (runtime->buffer + runtime->hw_ptr);
+-		*dest_ptr = frame;
++		buffer += length;
++		src_count -= length;
+ 		runtime->avail += frame_size;
+ 		runtime->hw_ptr += frame_size;
+ 		if (runtime->hw_ptr == runtime->buffer_size)
+@@ -1300,8 +1310,11 @@
+ 	if (result > 0) {
+ 		if (runtime->event)
+ 			schedule_work(&runtime->event_work);
+-		else if (__snd_rawmidi_ready(runtime))
+-			wake_up(&runtime->sleep);
++		else if (__snd_rawmidi_ready(runtime)) {
++			/* Pairs with poll_wait() before its readiness check. */
++			if (wq_has_sleeper(&runtime->sleep))
++				wake_up(&runtime->sleep);
++		}
+ 	}
+ 	return result;
+ }
+@@ -1771,29 +1784,22 @@
+ 
+ static __poll_t snd_rawmidi_poll(struct file *file, poll_table *wait)
+ {
+-	struct snd_rawmidi_file *rfile;
+-	struct snd_rawmidi_runtime *runtime;
+-	__poll_t mask;
++	struct snd_rawmidi_file *rfile = file->private_data;
++	struct snd_rawmidi_substream *input = rfile->input;
++	struct snd_rawmidi_substream *output = rfile->output;
++	__poll_t mask = 0;
+ 
+-	rfile = file->private_data;
+-	if (rfile->input != NULL) {
+-		runtime = rfile->input->runtime;
+-		snd_rawmidi_input_trigger(rfile->input, 1);
+-		poll_wait(file, &runtime->sleep, wait);
++	if (input) {
++		snd_rawmidi_input_trigger(input, 1);
++		poll_wait(file, &input->runtime->sleep, wait);
+ 	}
+-	if (rfile->output != NULL) {
+-		runtime = rfile->output->runtime;
+-		poll_wait(file, &runtime->sleep, wait);
+-	}
+-	mask = 0;
+-	if (rfile->input != NULL) {
+-		if (snd_rawmidi_ready(rfile->input))
+-			mask |= EPOLLIN | EPOLLRDNORM;
+-	}
+-	if (rfile->output != NULL) {
+-		if (snd_rawmidi_ready(rfile->output))
+-			mask |= EPOLLOUT | EPOLLWRNORM;
+-	}
++	if (output)
++		poll_wait(file, &output->runtime->sleep, wait);
++
++	if (input && snd_rawmidi_ready(input))
++		mask |= EPOLLIN | EPOLLRDNORM;
++	if (output && snd_rawmidi_ready(output))
++		mask |= EPOLLOUT | EPOLLWRNORM;
+ 	return mask;
+ }
+ 

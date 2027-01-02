@@ -33,7 +33,12 @@ jobs:
       - name: Install ARMv7 softfp + hardfp toolchains, QEMU, and build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf libc6-dev-armhf-cross linux-libc-dev-armhf-cross bc bison flex cpio device-tree-compiler libelf-dev libssl-dev kmod xz-utils ccache file zip jq qemu-system-arm
+          sudo apt-get install -y --no-install-recommends \
+            busybox-static bsdextrautils python3-yaml gcc make kmod \
+            gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi libc6-dev-armel-cross \
+            gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf libc6-dev-armhf-cross \
+            linux-libc-dev-armhf-cross device-tree-compiler bc bison flex libelf-dev \
+            libssl-dev xz-utils cpio ccache file zip jq qemu-system-arm
 
       - name: Cache upstream kernel tarballs
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -64,7 +69,7 @@ jobs:
           make -C initramfs/fb_postcode BUILD_DIR=../../work/build-diag clean all
           make -C initramfs/ramoops BUILD_DIR=../../work/build-diag clean all
           make -C initramfs/rt_audio BUILD_DIR=../../work/build-diag clean all
-          sh tests/run-all.sh
+          python3 .github/run-suite.py tests/run-all.sh
 
       - name: Build stock 3.0.101 modules, kexec_ram.ko, and Mainline 6.12 LTS kernel
         run: |
@@ -101,7 +106,7 @@ jobs:
           cp stock-kbuild/upstream-ref.lock.json "$stage_dir/apps/live-kernel/locks/stock-kbuild.upstream-ref.lock.json"
           cp kernel/upstream-ref.lock.json "$stage_dir/apps/live-kernel/locks/kernel.upstream-ref.lock.json"
 
-          for artifact in out/hello_probe.ko out/kexec_ram.ko out/zImage-sp16-dtb out/imx6q-toraiz-sp16.dtb; do
+          for artifact in out/hello_probe.ko out/kexec_ram.ko out/zImage-sp16-dtb out/imx6q-toraiz-sp16.dtb out/NO-SHELL.txt; do
             [ -s "$artifact" ] || { echo "::error::Missing or empty build artifact: $artifact"; exit 1; }
             cp "$artifact" "$stage_dir/apps/live-kernel/"
           done
