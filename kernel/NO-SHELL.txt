@@ -1,0 +1,14 @@
+The kernel images built here (zImage-*-dtb) have no shell, so they cannot start apps.
+
+They start Linux 6.12, run their own checks and end at a red band on the screen. Without an app they wait
+there until you switch the unit off. If you start an app with kernel=6.12 on one of them, the unit restarts
+to the stock firmware after 3 seconds, and the kernel log says:
+
+    SP16_K612_ERR: no shell for the app start, restarting
+
+The scripts that start an app need BusyBox in the image. Build an image with it from the sources:
+
+    SP16_ARM_BUSYBOX=/path/to/busybox sh kernel/build.sh
+
+See "BusyBox for app starts, Dropbear for SSH" in USAGE.md:
+https://github.com/PimpMySP16/newkernel/blob/main/USAGE.md

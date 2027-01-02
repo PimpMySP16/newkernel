@@ -106,7 +106,7 @@ jobs:
           cp stock-kbuild/upstream-ref.lock.json "$stage_dir/apps/live-kernel/locks/stock-kbuild.upstream-ref.lock.json"
           cp kernel/upstream-ref.lock.json "$stage_dir/apps/live-kernel/locks/kernel.upstream-ref.lock.json"
 
-          for artifact in out/hello_probe.ko out/kexec_ram.ko out/zImage-sp16-dtb out/imx6q-toraiz-sp16.dtb; do
+          for artifact in out/hello_probe.ko out/kexec_ram.ko out/zImage-sp16-dtb out/imx6q-toraiz-sp16.dtb out/NO-SHELL.txt; do
             [ -s "$artifact" ] || { echo "::error::Missing or empty build artifact: $artifact"; exit 1; }
             cp "$artifact" "$stage_dir/apps/live-kernel/"
           done

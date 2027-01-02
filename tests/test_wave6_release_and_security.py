@@ -354,7 +354,7 @@ exec bash -eo pipefail step.sh
                        "kernel/upstream-ref.lock.json"]
             # Everything the build leaves in out/, the DJS files included.
             built = ["hello_probe.ko", "kexec_ram.ko", "zImage-sp16-dtb", "imx6q-toraiz-sp16.dtb",
-                     "zImage-djs1000-dtb", "imx6q-djs1000.dtb"]
+                     "zImage-djs1000-dtb", "imx6q-djs1000.dtb", "NO-SHELL.txt"]
             for name in sources + [f"out/{n}" for n in built]:
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 (root / name).write_bytes(f"{name}\n".encode())
@@ -374,7 +374,7 @@ exec bash -eo pipefail step.sh
         self.assertEqual(listed, {
             "LICENSE", "VERSION", "CHANGELOG.md", "app.ini", "launch-kernel.sh", "SHA256SUMS.txt",
             "locks/stock-kbuild.upstream-ref.lock.json", "locks/kernel.upstream-ref.lock.json",
-            "hello_probe.ko", "kexec_ram.ko", "zImage-sp16-dtb", "imx6q-toraiz-sp16.dtb",
+            "hello_probe.ko", "kexec_ram.ko", "zImage-sp16-dtb", "imx6q-toraiz-sp16.dtb", "NO-SHELL.txt",
         })
 
     def test_release_workflow_stages_bundle_sbom_provenance_and_draft(self) -> None:
@@ -1023,10 +1023,8 @@ exit 0
             (kernel_dir / "configs").mkdir(parents=True, exist_ok=True)
             (kernel_dir / "dts").mkdir(parents=True, exist_ok=True)
             (kernel_dir / "patches").mkdir(parents=True, exist_ok=True)
-            shutil.copy2(
-                REPO_ROOT / "kernel" / "build.sh",
-                kernel_dir / "build.sh",
-            )
+            for name in ("build.sh", "NO-SHELL.txt"):
+                shutil.copy2(REPO_ROOT / "kernel" / name, kernel_dir / name)
             (kernel_dir / "configs" / "sp16.config").write_text(
                 "", encoding="utf-8", newline="\n"
             )
@@ -1120,6 +1118,19 @@ exit 0
             self.assertNotEqual(diagnostic, peripherals)
             self.assertEqual((out / "imx6q-djs1000.dtb").read_bytes(), diagnostic)
             self.assertEqual((out / "imx6q-djs1000-peripherals.dtb").read_bytes(), peripherals)
+
+    def test_kernel_build_labels_images_without_a_shell(self) -> None:
+        with self._kernel_build_fixture() as sandbox:
+            label = sandbox / "out/NO-SHELL.txt"
+            # One output folder: the label of an earlier build must not stay beside an image with BusyBox.
+            for busybox in ("", "/opt/busybox-armv7"):
+                with self.subTest(busybox=busybox):
+                    proc = _POSIX.run(["env", f"SP16_ARM_BUSYBOX={busybox}", "sh",
+                                       _POSIX.to_posix(sandbox / "driver.sh"),
+                                       _POSIX.to_posix(sandbox), "0", "full"])
+                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                    self.assertEqual(label.is_file(), not busybox)
+                    self.assertEqual("cannot start apps" in proc.stderr, not busybox)
 
     def test_kernel_build_fails_when_the_image_check_refuses(self) -> None:
         with self._kernel_build_fixture() as sandbox:

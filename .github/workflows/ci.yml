@@ -571,6 +571,7 @@ jobs:
           [ -s out/imx6q-toraiz-sp16.dtb ]
           [ -s out/imx6q-djs1000.dtb ]
           [ -s out/imx6q-djs1000-peripherals.dtb ]
+          cat out/NO-SHELL.txt >> "$GITHUB_STEP_SUMMARY"
           python3 tools/check-board-image.py out/zImage-sp16-dtb out/zImage-djs1000-dtb out/zImage-djs1000-peripherals-dtb
           ls -lh out/
           ccache -s
@@ -599,6 +600,7 @@ jobs:
             out/imx6q-djs1000.dtb
             out/zImage-djs1000-peripherals-dtb
             out/imx6q-djs1000-peripherals.dtb
+            out/NO-SHELL.txt
           retention-days: 14
           if-no-files-found: error
 

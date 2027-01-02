@@ -366,3 +366,11 @@ cat "$BUILT_ZIMAGE" "$OUT_DIR/imx6q-toraiz-sp16.dtb" > "$OUT_DIR/zImage-sp16-dtb
 cat "$BUILT_ZIMAGE" "$OUT_DIR/imx6q-djs1000.dtb" > "$OUT_DIR/zImage-djs1000-dtb"
 cat "$BUILT_ZIMAGE" "$OUT_DIR/imx6q-djs1000-peripherals.dtb" > "$OUT_DIR/zImage-djs1000-peripherals-dtb"
 python3 "$REPO_ROOT/tools/check-board-image.py" "$OUT_DIR/zImage-sp16-dtb" "$OUT_DIR/zImage-djs1000-dtb" "$OUT_DIR/zImage-djs1000-peripherals-dtb"
+
+# Without BusyBox the images boot but cannot start apps. Say so next to them.
+if [ -n "${SP16_ARM_BUSYBOX:-}" ]; then
+  rm -f "$OUT_DIR/NO-SHELL.txt"
+else
+  cp "$SCRIPT_DIR/NO-SHELL.txt" "$OUT_DIR/"
+  echo "note: SP16_ARM_BUSYBOX is not set, so these images cannot start apps: see $OUT_DIR/NO-SHELL.txt" >&2
+fi
