@@ -182,6 +182,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 - The app start finds a watchdog keeper (`sp16-wdog`) that was still starting when it looked the first time. Until now it reported that there was none.
+- USB audio with very many channels gets a packet size that fits. With 85 channels of 4 bytes at 192 kHz the size was cut to 84 bytes, and `bInterval` could become 0, which USB does not allow. Volume or mute control now needs 61 channels or fewer, because the descriptor cannot hold more (patch `0240`). `tests/uac2-bandwidth.py` runs the driver's own functions. Not run on a unit yet.
 - After an fsync of a file on a FAT stick, its size and place are always on the stick. An fsync could return too early if another program or the kernel was writing the same entry or the file table at that moment, and a power cut could then take the end of the file (patch `0239`). Not run on a unit yet.
 - The display driver rejects an overlay clipped to zero width at either side of the screen before setting up its FIFO. This avoids a division by zero and keeps partly visible overlays usable (patch `0152`).
 - A program is no longer told a frame early that the panel shows its picture. That could happen when the display's interrupt or its thread was late, and the program could then draw into the picture that was still on the panel (patch `0165`).
