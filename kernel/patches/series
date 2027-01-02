@@ -89,6 +89,8 @@
 0164-drm-imx-ipuv3-take-one-interrupt-per-picture.patch
 0165-drm-imx-ipuv3-don-t-report-a-new-picture-for-an-old-frame.patch
 0152-drm-imx-ipuv3-refuse-an-overlay-beside-the-screen.patch
+0134-gpu-ipu-v3-give-a-single-output-the-whole-fifo.patch
+0135-drm-imx-ipuv3-tell-when-memory-is-too-slow.patch
 0207-drm-atomic-allocate-crtc-and-plane-arrays-together.patch
 0216-drm-avoid-repeated-vblank-lookups.patch
 0217-drm-atomic-check-the-debug-mask-before-building-messages.patch
