@@ -1,0 +1,50 @@
+Subject: drm/imx/ipuv3: Bound late frame timestamps across display idle
+
+Even the primary handler can arrive late. Project from the last estimate
+using the same frame period as the idle counter. Allow a scan line for
+sampling and 250 ppm of clock drift over the elapsed whole frames. At
+six seconds that is about 1.54 ms. Allowing one line per frame instead
+gave away the entire correction after a long pause.
+
+Keep an earlier IRQ time. Leave the first sample after a modeset,
+unknown timings and ambiguous residuals of half a frame or more alone.
+There are no extra interrupts or waits. The drift budget was checked on
+a simulated panel and still needs confirmation on the unit.
+
+---
+--- a/drivers/gpu/drm/imx/ipuv3/ipuv3-crtc.c
++++ b/drivers/gpu/drm/imx/ipuv3/ipuv3-crtc.c
+@@ -214,7 +214,32 @@
+ {
+ 	struct ipu_crtc *ipu_crtc = dev_id;
+ 
+-	atomic64_set(&ipu_crtc->frame_time, ktime_get());
++	struct drm_vblank_crtc *vblank = drm_crtc_vblank_crtc(&ipu_crtc->base);
++	s64 now = ktime_get();
++	s64 last = atomic64_read(&ipu_crtc->frame_time);
++	int frame = READ_ONCE(vblank->framedur_ns);
++	int line = READ_ONCE(vblank->linedur_ns);
++
++	/*
++	 * Even the hard IRQ can arrive late. The fixed panel and the
++	 * system timer share a crystal. Advance the last estimate by
++	 * whole frames. Budget one line of sampling uncertainty, plus
++	 * 250 ppm for the clocks during idle. Counting a line for each
++	 * skipped frame made the estimate useless after a long rest.
++	 *
++	 * A modeset invalidates the estimate. Never pull an interrupt
++	 * back to a different frame or move it into the future.
++	 */
++	if (last > 0 && now > last && frame > 0 && line > 0) {
++		s64 elapsed = now - last;
++		s64 periods = div_s64(elapsed, frame);
++		s64 delay = elapsed - periods * frame;
++		s64 allowance = line + periods * (frame / 4000);
++
++		if (periods && delay < frame / 2 && delay > allowance)
++			now -= delay - allowance;
++	}
++	atomic64_set(&ipu_crtc->frame_time, now);
+ 	atomic_inc(&ipu_crtc->ended);
+ 
+ 	return IRQ_WAKE_THREAD;

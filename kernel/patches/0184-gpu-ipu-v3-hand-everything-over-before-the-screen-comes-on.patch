@@ -1,0 +1,39 @@
+From: sp16 <sp16@localhost>
+Subject: gpu: ipu-v3: hand everything over before the screen comes on
+
+An overlay that was switched off right before the screen stays set in the
+display processor, as that only takes changes over with the next frame,
+and there was none. When the screen comes back, a request for the next
+frame clears it. But it is not known if the processor listens to one
+before its first frame has started. If it doesn't, the first frames still
+have the overlay, which nobody fills any more. The same goes for all else
+that was set while the screen was off.
+
+So let the processor take over everything at once, just before the screen
+comes on, as is already done when the screen goes off with an overlay on.
+Wait until it is through, before it is asked for the next frame as well.
+
+---
+diff --git a/drivers/gpu/ipu-v3/ipu-di.c b/drivers/gpu/ipu-v3/ipu-di.c
+--- a/drivers/gpu/ipu-v3/ipu-di.c
++++ b/drivers/gpu/ipu-v3/ipu-di.c
+@@ -648,9 +648,18 @@ int ipu_di_enable(struct ipu_di *di)
+ 	if (ret)
+ 		return ret;
+ 
++	/*
++	 * Only the screen at the first interface has the display processor,
++	 * which can still have what was set before the screen went off. Let it
++	 * take over everything now, and wait until it is through.
++	 */
++	if (!di->id) {
++		ipu_srm_dp_update(di->ipu, false);
++		ipu_srm_dp_hold(di->ipu);
++	}
++
+ 	ipu_module_enable(di->ipu, di->module);
+ 
+-	/* Only the screen at the first interface has the display processor */
+ 	if (!di->id)
+ 		ipu_dp_screen_on(di->ipu);
+ 

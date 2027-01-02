@@ -1,0 +1,54 @@
+Subject: gpu: ipu-v3: Retry a missed overlay on a live display
+
+A thread can sleep through the short interval in which the foreground
+channel reads, even while the background keeps scanning. After a timeout
+the driver then hands the new position to the blender without checking
+that the new picture will appear in the same frame.
+
+Remember a busy background during the wait. For that case only, allow
+one more frame on this panel to observe the overlay and keep the normal
+checks on the buffer turn. Neither wait holds off interrupts. If the
+display reports no activity the original timeout still applies.
+
+---
+--- a/drivers/gpu/ipu-v3/ipu-dp.c
++++ b/drivers/gpu/ipu-v3/ipu-dp.c
+@@ -126,11 +126,35 @@
+ 	       ipu_idmac_channel_busy(ipu, flow->channel);
+ }
+ 
++/*
++ * A short overlay may start and finish while the polling thread sleeps.
++ * Remember whether the background was scanning in the meantime.
++ */
++static bool ipu_dp_sample(struct ipu_flow *flow, bool *scanning)
++{
++	if (ipu_dp_reads(flow))
++		return true;
++	if (flow->channel == IPUV3_CHANNEL_MEM_FG_SYNC && !*scanning)
++		*scanning = ipu_idmac_channel_busy(flow->priv->ipu,
++						   IPUV3_CHANNEL_MEM_BG_SYNC);
++	return false;
++}
++
+ static bool ipu_dp_wait_until_read(struct ipu_flow *flow)
+ {
+-	bool reads;
+-
+-	if (!read_poll_timeout(ipu_dp_reads, reads, reads, flow->step, 50000,
++	bool reads, scanning = false;
++
++	if (!read_poll_timeout(ipu_dp_sample, reads, reads, flow->step, 50000,
++			       false, flow, &scanning))
++		return true;
++
++	/*
++	 * Give a live display one more chance before handing over without
++	 * checking the buffer turn. Keep the original timeout if neither
++	 * channel reported activity. A stuck overlay must time out too.
++	 */
++	if (scanning &&
++	    !read_poll_timeout(ipu_dp_reads, reads, reads, 200, 17000,
+ 			       false, flow))
+ 		return true;
+ 
