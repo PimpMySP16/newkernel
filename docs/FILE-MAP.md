@@ -51,6 +51,7 @@
 
 | Path | Role / Scope | Governance Boundary |
 | :--- | :--- | :--- |
+| `kernel/NO-SHELL.txt` | The note that `kernel/build.sh` puts beside images built without BusyBox: they cannot start apps | `coreDirs` (Production) |
 | `kernel/firmware/README.md` | Provenance of the NXP SDMA RAM-script firmware (`imx/sdma/sdma-imx6q.bin`). Not stored in the repo: `kernel/build.sh` fetches it from linux-firmware.git at a pinned commit, checks its SHA-256 and builds it into the zImage via `CONFIG_EXTRA_FIRMWARE` (optional: ROM scripts if absent) | `coreDirs` (Production) |
 | `kernel/firmware/LICENSE.sdma-firmware` | NXP redistribution licence for `sdma-imx6q.bin` (upstream `LICENSES/LICENSE.sdma-firmware`) | `coreDirs` (Production) |
 | `kernel/patches/0001-asoc-ak4458-add-ak4452-compatible.patch` | ASoC patch registering `asahi-kasei,ak4452` compatible + 2-channel `ak4452-aif` DAI in `sound/soc/codecs/ak4458.c` (registered in `kernel/patches/series`) | `coreDirs` (Production) |

@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- `NO-SHELL.txt` comes with every kernel image built without BusyBox, also with the ones from CI and the release bundle. These images boot, but they cannot start apps. `README.md` and `USAGE.md` said that BusyBox is only for SSH, and the build steps for an image with BusyBox gave one without it.
 - DJS-1000 exit codes, supported firmware and the checks that need a unit (`docs/01-bringup/DJS1000-DIAGNOSTIC.md`).
 - A second DJS-1000 device tree enables the screen, the GPU, the touch strip, audio, Ethernet, USB, DIN MIDI and internal storage.
 - A library that draws with the 2D core without OpenGL, and a program that dims, warms or greys the whole screen (`userspace/`). Not run on a unit.

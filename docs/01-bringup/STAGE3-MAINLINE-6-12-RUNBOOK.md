@@ -58,13 +58,11 @@ Per [`kernel/upstream-ref.lock.json`](../../kernel/upstream-ref.lock.json), [`ke
 Run from `${WORKSPACE_ROOT}/projects/newkernel` inside the Linux/WSL2 host or [`toolchain/mainline-6.12`](../../toolchain/mainline-6.12/Dockerfile) container:
 
 ```sh
-# 1. Build embedded Stage 3 initramfs payload
-sh initramfs/build-initramfs.sh
-
-# 2. Fetch/verify pinned linux-6.12.120.tar.xz, check DTS, and build kernel + appended DTB
+# 1. Fetch/verify pinned linux-6.12.120.tar.xz, check DTS, pack the Stage 3 initramfs, and build kernel + appended DTB.
+#    This image cannot start apps or SSH. For those, pass a static ARMv7 BusyBox (USAGE.md, section 5.3)
 sh kernel/build.sh
 
-# 3. Verify output artifacts, size ceiling (<= 16 MiB), ARM zImage magic, and SHA-256 digests
+# 2. Verify output artifacts, size ceiling (<= 16 MiB), ARM zImage magic, and SHA-256 digests
 ls -lh out/zImage-sp16-dtb out/imx6q-toraiz-sp16.dtb
 test "$(wc -c < out/zImage-sp16-dtb)" -le 16777216
 sha256sum out/zImage-sp16-dtb out/imx6q-toraiz-sp16.dtb > out/SHA256SUMS.txt

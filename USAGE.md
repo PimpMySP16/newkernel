@@ -16,13 +16,14 @@
   - `apps/live-kernel/kexec_ram.ko` (Stage 1–3 volatile RAM kexec loader matching `3.0.101-2790-gc248ed7 SMP preempt mod_unload modversions ARMv7`)
   - `apps/live-kernel/zImage-sp16-dtb` (`<= 16 MiB` Mainline `6.12.120-sp16` with appended DTB and embedded `initramfs`)
   - `apps/live-kernel/imx6q-toraiz-sp16.dtb` (standalone Device Tree blob)
-  - `apps/live-kernel/locks/` (`stock-kbuild` and `kernel` upstream lockfiles) and `apps/live-kernel/SHA256SUMS.txt`
+  - `apps/live-kernel/locks/` (`stock-kbuild` and `kernel` upstream lockfiles), `apps/live-kernel/NO-SHELL.txt` (what this image cannot do) and `apps/live-kernel/SHA256SUMS.txt`
 - **Built-In Diagnostic CLI Binaries (inside `initramfs` `/bin` & `/sbin`):** `sp16-fb-postcode`, `sp16-ramoops-probe`, `sp16-rt-tune`, `sp16-dsf-probe`, `sp16-wdt-keeper`, plus static C PID 1 `/init` (`stage3_init.c`).
 - **Windows Host USB Stager:** [`tools/stage-usb.ps1`](tools/stage-usb.ps1) (`DriveType=2`, `FAT32`, `BusType=USB` enforced).
 
 ### 1.2 What You Provide Separately
 1. **`bootmenu 1.3.0` (`autoexec.bin` at USB root):** Required on the root of your FAT32 MBR USB stick so the stock SP-16 displays the launch menu and invokes `apps/live-kernel/launch-kernel.sh` (`BOOTMENU_UNIT=sp16`).
-2. **Optional Static ARMv7 `busybox` + `dropbear` + `authorized_keys`:** Only needed if you want an interactive `eth0` SSH shell on top of the built-in minimal `initramfs` and diagnostic binaries (via `SP16_ARM_BUSYBOX` and `SP16_ARM_DROPBEAR` during `initramfs` build).
+2. **Static ARMv7 `busybox`, to start apps:** The images from CI and the release zip have no shell. They boot, but they cannot start an app with `kernel=6.12`: the screen shows a red band, and the unit restarts to stock after 3 s. Build your own image with `SP16_ARM_BUSYBOX` ([5.3](#53-busybox-for-app-starts-dropbear-for-ssh)).
+3. **Optional static ARMv7 `dropbear` and your SSH public key:** Only for SSH over `eth0`. SSH needs `busybox` as well.
 
 > [!NOTE]
 > **Verification Scope (`v1.0.0` + Wave 7–9 on `main`):** Host/CI QA runs `10/10` CI checks (`109/109`+ executable host/contract tests via `sh tests/run-all.sh`, plus Wave 9 `sp16boot` contract tests), QEMU ARMv7 `sabrelite` boots 4-core SMP `6.12.120-sp16` cleanly (`2.09 s`), and physical SP-16 HIL (`[OBSERVED-HW-LIVE]`) verified RAM-only `6.12.120-sp16` boot, 4-core SMP (`nohz_full=3 rcu_nocbs=3`), `WDOG1` soak (`73.15 s`), `eth0` Dropbear SSH (`4.47 s`), `imx-drm`/`pwm-backlight`, and `PFUZE100` `1.25 V` LDO-bypass rails. See [`docs/HIL-WAVE7-REPORT.md`](docs/HIL-WAVE7-REPORT.md) and [`docs/DEV-GROUP-ROADMAP.md`](docs/DEV-GROUP-ROADMAP.md).
@@ -88,7 +89,8 @@ modinfo -F vermagic out/kexec_ram.ko
 # Expected: 3.0.101-2790-gc248ed7 SMP preempt mod_unload modversions ARMv7
 python3 stock-kbuild/extract_symvers.py --check-abi out/kexec_ram.ko --symvers stock-kbuild/Module.symvers
 
-# 3. Build Mainline 6.12.120-sp16 (out/zImage-sp16-dtb <= 16 MiB + out/imx6q-toraiz-sp16.dtb)
+# 3. Build Mainline 6.12.120-sp16 (out/zImage-sp16-dtb <= 16 MiB + out/imx6q-toraiz-sp16.dtb).
+#    To start apps with it, set SP16_ARM_BUSYBOX as well (section 5.3)
 WORK_DIR=/tmp/sp16-nk-work sh kernel/build.sh
 ls -lh out/zImage-sp16-dtb out/imx6q-toraiz-sp16.dtb
 
@@ -124,18 +126,24 @@ To keep zero proprietary blobs in git (`INV-FW-03`), [`kernel/build.sh`](kernel/
 - **Front USB-A Stick Port (`&usbotg`):** Mapped to the i.MX6Q OTG core (`0x02184000`, `dr_mode = "host"`, `disable-over-current`). `&usbh1` (`0x02184200`) configures `IC502` (`TPS2557DRB`) `USBPWR_EN` (`GPIO4_IO15`) and `USBPWR_OC` (`GPIO4_IO14`, retained on `pinctrl_usbh1` with `disable-over-current`).
 - **Rear USB-B Computer Port (Epson `S2R72V27`):** Wired to the external **Epson `S2R72V27`** (`IC4100`) USB device controller on the 16-bit **EIM** bus (`stock s1r72v27`), **not** i.MX OTG ConfigFS — so setting `&usbotg` to `host` has zero conflict with rear USB-B device mode.
 
-### 5.3 Optional Interactive `eth0` SSH Setup
+### 5.3 BusyBox for App Starts, Dropbear for SSH
 
-The default [`initramfs/build-initramfs.sh`](initramfs/build-initramfs.sh) builds static `/init` (`stage3_init.c`) and the diagnostic CLI tools (`sp16-fb-postcode`, `sp16-ramoops-probe`, `sp16-rt-tune`, `sp16-dsf-probe`, `sp16-wdt-keeper`). To embed an interactive shell and key-only SSH server inside `zImage-sp16-dtb`:
+Without further settings, [`kernel/build.sh`](kernel/build.sh) packs only the static `/init` (`stage3_init.c`) and the diagnostic CLI tools into the image. Such an image boots, but it has no shell, and both app starts and SSH need one. The build then puts `NO-SHELL.txt` beside the images. CI and the release zip hold images of this kind.
 
-1. Supply static 32-bit ARM EABI (`armhf`) binaries for BusyBox and Dropbear (`dropbearmulti` / `dropbear`):
+1. Get a static 32-bit ARM EABI (`armhf`) BusyBox, for example from Debian's `busybox-static` package for `armhf`. For SSH, also get a static Dropbear (`dropbearmulti` / `dropbear`).
+2. Pass them to `kernel/build.sh`. It packs the start files itself each time, so what an earlier run of `initramfs/build-initramfs.sh` packed is lost:
    ```sh
+   # enough to start apps
+   SP16_ARM_BUSYBOX=/path/to/busybox-armv7 \
+   WORK_DIR=/tmp/sp16-nk-work sh kernel/build.sh
+
+   # apps and SSH
    SP16_ARM_BUSYBOX=/path/to/busybox-armv7 \
    SP16_ARM_DROPBEAR=/path/to/dropbear-armv7 \
-   sh initramfs/build-initramfs.sh
+   SP16_DROPBEAR_KEYS=/path/to/authorized_keys \
+   WORK_DIR=/tmp/sp16-nk-work sh kernel/build.sh
    ```
-2. Place your SSH public key(s) in `/etc/dropbear/authorized_keys` (or `SP16_DROPBEAR_KEYS`) inside the initramfs rootfs before running `WORK_DIR=/tmp/sp16-nk-work sh kernel/build.sh`.
-3. [`initramfs/init`](initramfs/init) brings `eth0` up using `sp16_ip=${SP16_IP}/24` from the kernel command line (or `${SP16_IP}`, defaulting to link-local **`169.254.16.16/16`** if unset), waits up to `6 s` for `eth0` carrier (`SP16_NET_CARRIER`), and launches Dropbear with **`-s -g -j -k`** (key-only authentication; `-R` auto-generates host keys when absent; password and empty-password root logins disabled). `launch-kernel.sh` also forwards the stock `eth0` MAC automatically via `fec.macaddr=`.
+3. For SSH, [`initramfs/init`](initramfs/init) brings `eth0` up using `sp16_ip=${SP16_IP}/24` from the kernel command line (or `${SP16_IP}`, defaulting to link-local **`169.254.16.16/16`** if unset), waits up to `6 s` for `eth0` carrier (`SP16_NET_CARRIER`), and launches Dropbear with **`-s -g -j -k`** (key-only authentication; `-R` auto-generates host keys when absent; password and empty-password root logins disabled). `launch-kernel.sh` also forwards the stock `eth0` MAC automatically via `fec.macaddr=`.
 4. Connect from your workstation:
    ```sh
    ssh -i "${SP16_SSH_KEY}" -o IdentitiesOnly=yes "root@${SP16_IP}"
