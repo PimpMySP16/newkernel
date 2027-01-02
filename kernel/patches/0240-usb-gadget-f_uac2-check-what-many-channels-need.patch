@@ -1,0 +1,103 @@
+From: Pioneer DJ TORAIZ SP-16 Mainline Kernel Project <sp16-kernel@local>
+Subject: [PATCH 0240] usb: gadget: f_uac2: check what many channels need
+
+Three faults with many channels at a high rate. The first two are in
+mainline too, where more than 27 channels are not possible; patch 0051
+allows up to 255 for playback.
+
+- The bytes needed per packet were kept in 16 bits. 85 channels of 4 bytes
+  at 192 kHz need 65620 bytes at bInterval 4. That became 84, which seemed
+  to fit, so the endpoint got packets smaller than one audio frame and no
+  warning was printed.
+- With bInterval on auto, a stream that fits at none of 4 to 1 left the
+  loop with bInterval 0, which USB does not allow. Use 1, for which the
+  loop has already worked out the size.
+- The length of a feature unit descriptor is one byte, enough for 61
+  channels. With volume or mute control on and more channels than that, the
+  length did not match the descriptor. Refuse this combination. Without
+  volume and mute control 255 channels stay possible.
+
+Streams that fit get the same packet size and bInterval as before.
+
+Signed-off-by: Pioneer DJ TORAIZ SP-16 Mainline Kernel Project <sp16-kernel@local>
+---
+--- a/drivers/usb/gadget/function/f_uac2.c
++++ b/drivers/usb/gadget/function/f_uac2.c
+@@ -59,6 +59,12 @@
+ #define CLSTR_CTRL	6
+ #define UNFLW_CTRL	8
+ #define OVFLW_CTRL	10
++
++/*
++ * The length of a feature unit descriptor is one byte. It counts 6 bytes and
++ * 4 for the master and for each channel, so 61 channels (254 bytes) is the most.
++ */
++#define UAC2_MAX_FU_CHANNELS 61
+ 
+ #define EPIN_EN(_opts) ((_opts)->p_chmask != 0)
+ #define EPOUT_EN(_opts) ((_opts)->c_chmask != 0)
+@@ -678,11 +684,16 @@
+ 	return max_srate;
+ }
+ 
+-static int get_max_bw_for_bint(const struct f_uac2_opts *uac2_opts,
++static unsigned int get_max_bw_for_bint(const struct f_uac2_opts *uac2_opts,
+ 	u8 bint, unsigned int factor, bool is_playback)
+ {
+ 	int chmask, srate, ssize, nch;
+-	u16 max_size_bw;
++	/*
++	 * Wider than wMaxPacketSize: with enough channels or a high rate the
++	 * real requirement overflows 16 bits, and a wrapped value would look
++	 * like it fits.
++	 */
++	unsigned int max_size_bw;
+ 
+ 	if (is_playback) {
+ 		chmask = uac2_opts->p_chmask;
+@@ -715,7 +726,7 @@
+ 	struct usb_endpoint_descriptor *ep_desc,
+ 	enum usb_device_speed speed, bool is_playback)
+ {
+-	u16 max_size_bw, max_size_ep;
++	unsigned int max_size_bw, max_size_ep;
+ 	u8 bint, opts_bint;
+ 	char *dir;
+ 
+@@ -747,6 +758,13 @@
+ 				if (max_size_bw <= max_size_ep)
+ 					break;
+ 			}
++			/*
++			 * Nothing fit, bInterval 1 included: bint is now 0,
++			 * which is not a legal interval. max_size_bw still
++			 * holds the amount bInterval 1 needs.
++			 */
++			if (bint == 0)
++				bint = 1;
+ 		}
+ 		break;
+ 
+@@ -761,11 +779,11 @@
+ 
+ 	if (max_size_bw <= max_size_ep)
+ 		dev_dbg(dev,
+-			"%s %s: Would use wMaxPacketSize %d and bInterval %d\n",
++			"%s %s: Would use wMaxPacketSize %u and bInterval %u\n",
+ 			speed_names[speed], dir, max_size_bw, bint);
+ 	else {
+ 		dev_warn(dev,
+-			"%s %s: Req. wMaxPacketSize %d at bInterval %d > max ISOC %d, may drop data!\n",
++			"%s %s: Req. wMaxPacketSize %u at bInterval %u > max ISOC %u, may drop data!\n",
+ 			speed_names[speed], dir, max_size_bw, bint, max_size_ep);
+ 		max_size_bw = max_size_ep;
+ 	}
+@@ -996,6 +1014,8 @@
+ 		msg = "unsupported capture channels mask";
+ 	else if (opts->p_nchannels < 0 || opts->p_nchannels > 255)
+ 		msg = "incorrect playback channel count";
++	else if (FUIN_EN(opts) && p_channels(opts) > UAC2_MAX_FU_CHANNELS)
++		msg = "too many playback channels for volume/mute control (max 61)";
+ 	else if ((opts->p_ssize < 1) || (opts->p_ssize > 4))
+ 		msg = "incorrect playback sample size";
+ 	else if ((opts->c_ssize < 1) || (opts->c_ssize > 4))

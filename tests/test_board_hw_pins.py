@@ -378,6 +378,15 @@ class TestSwitchableLinesDts(unittest.TestCase):
             listed = decode_string_list(names.group(1))
             self.assertEqual(len(listed), 32)
             self.assertEqual(listed[line], name)
+        # The over-current line has a name only. A hog would keep programs off it.
+        gpio4 = extract_block(tree, "gpio@20a8000 {")
+        names = re.search(r"gpio-line-names = ([^;]+);", gpio4)
+        self.assertIsNotNone(names, "gpio4 has no gpio-line-names")
+        assert names is not None
+        listed = decode_string_list(names.group(1))
+        self.assertEqual(len(listed), 32)
+        self.assertEqual(listed[14], "USBPWR_OC")
+        self.assertNotRegex(gpio4, r"gpios = <0x0?e ")
 
     def test_midi_thru_changes_only_the_transmit_pin(self) -> None:
         tree = self._compile_tree(DTS_PATH)
