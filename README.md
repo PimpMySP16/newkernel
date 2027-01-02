@@ -74,7 +74,7 @@ An app start shows no bands, so the user does not see debug output. `launch-kern
 
 ## Safety & Clean-Room Invariants
 
-- **Zero-Flash (`ZERO-FLASH`):** `newkernel` never writes to `/dev/mtd*`, `/dev/ubi*`, `/dev/mmcblk0*`, `/dev/subucom_spi0.0`, or `/dev/ttymxc1`, and never opens `/dev/watchdog` in userland.
+- **Zero-Flash (`ZERO-FLASH`):** `newkernel` never writes to the firmware: `/dev/mtd*`, `/dev/ubi*`, the raw `/dev/mmcblk0`, `/dev/subucom_spi0.0`, or `/dev/ttymxc1`. An app start mounts the internal storage's file system (`/dev/mmcblk0p1`) read-write at `/mnt/emmc`, as the stock firmware does, so apps can change files there. Only the watchdog keeper (`sp16-wdog`) opens `/dev/watchdog`.
 - **Exact Stock `vermagic`:** Out-of-tree `kexec_ram.ko` and `hello_probe.ko` match `3.0.101-2790-gc248ed7 SMP preempt mod_unload modversions ARMv7` against [`stock-kbuild/Module.symvers`](stock-kbuild/Module.symvers) (`5,099` exports).
 - **Safe Handoff:** Before `kexec`, `$LOG_RUN` detaches to `/dev/console`, filesystems remount read-only (`MS_REMOUNT | MS_RDONLY`), `cpu_down(1..3)` parks secondary cores, and `PL310` outer cache flushes and disables cleanly.
 - **Clean-Room (`INV-FW-03`):** Zero proprietary binaries, `dm-crypt` key filenames/bytes, private RFC 1918 LAN IPs, non-placeholder MAC addresses, OCOTP serials, or local host paths.

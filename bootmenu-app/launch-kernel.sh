@@ -548,7 +548,7 @@ app_start_args() {
 }
 
 # 1. Unit & kernel guard (zero disk mutations prior to this check)
-RT_BOOTARGS="nohz_full=3 rcu_nocbs=3 irqaffinity=0-2 threadirqs workqueue.unbound_cpus=0-2"
+RT_BOOTARGS="irqaffinity=0-2 threadirqs workqueue.unbound_cpus=0-2"
 case "${BOOTMENU_UNIT:-}" in
     sp16)
         BOARD_ID=pioneer,toraiz-sp16

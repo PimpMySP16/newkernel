@@ -18,7 +18,7 @@
 ## 2. Hardware & Storage Security Invariants
 
 1. **Zero-Flash Storage Immunity (`INV-NK-01` / `ZERO-FLASH`):**
-   - Production scripts, C tools, `kexec_ram.ko`, and Mainline `6.12.120` DTS (`&gpmi { status = "disabled"; }`, `!CONFIG_MTD`) **never** write, erase, format, or auto-mount `/dev/mtd*`, `/dev/mtdblock*`, `/dev/ubi*`, `/dev/mmcblk0*`, `/dev/subucom_spi0.0`, or `/dev/ttymxc1`. Internal eMMC (`&usdhc3`, `mmc0`) remains unmounted by bring-up `initramfs` unless explicitly dispatched by `sp16boot` app manifests.
+   - Production scripts, C tools, `kexec_ram.ko`, and Mainline `6.12.120` DTS (`&gpmi { status = "disabled"; }`, `!CONFIG_MTD`) **never** write, erase, format, or auto-mount `/dev/mtd*`, `/dev/mtdblock*`, `/dev/ubi*`, the raw `/dev/mmcblk0`, `/dev/subucom_spi0.0`, or `/dev/ttymxc1`. A start without an app leaves the internal eMMC (`&usdhc3`, `mmc0`) unmounted. An app start mounts its file system (`/dev/mmcblk0p1`) read-write at `/mnt/emmc`, as the stock firmware does, and read-only again before the restart.
    - [`bootmenu-app/launch-kernel.sh`](bootmenu-app/launch-kernel.sh) validates device paths against anchored globs (`is_forbidden_device_path()`) and terminates `EP085_Main_R` strictly with `SIGTERM` (never `SIGSEGV`/`SIGABRT`, preventing `DebugSub::launchGdbserver` from formatting `/dev/mtd12`).
    - [`initramfs/init`](initramfs/init) and `initramfs/stage3_init.c` inspect `/proc/mounts` at PID 1 boot (`SP16_ZERO_FLASH_OK`) and fail closed if any `/dev/mtd*`, `/dev/ubi*`, or `/dev/mmcblk0*` device is mounted `rw`.
 2. **Fail-Closed Unit Guard & FAT32 `remount,ro` (`INV-NK-05`, `INV-NK-06`):**

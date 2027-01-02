@@ -2893,7 +2893,7 @@ class TestWave2LaunchKernelForensics(unittest.TestCase):
             return "fec.macaddr=" + ",".join("0x" + o for o in octets)
 
         good = ("0a", "1b", "2c", "3d", "4e", "5f")
-        defaults = "nohz_full=3 rcu_nocbs=3 irqaffinity=0-2 threadirqs workqueue.unbound_cpus=0-2"
+        defaults = "irqaffinity=0-2 threadirqs workqueue.unbound_cpus=0-2"
         explicit = "console=ttymxc0,115200 " + arg("02", "00", "00", "00", "00", "01")
         custom = "console=ttymxc0,115200"
         cases = (
@@ -3000,7 +3000,9 @@ class TestWave2LaunchKernelForensics(unittest.TestCase):
             insmod_call = calls[idx_insmod]
             self.assertIn("atags_addr=0", insmod_call)
             self.assertIn("ubi_devices=2", insmod_call.split())
-            self.assertIn("nohz_full=3 rcu_nocbs=3", insmod_call)
+            self.assertIn("irqaffinity=0-2 threadirqs", insmod_call)
+            self.assertNotIn("nohz_full", insmod_call)
+            self.assertNotIn("rcu_nocbs", insmod_call)
             self.assertIn(expected_fec_arg, insmod_call)
             self._assert_generated_workqueue(insmod_call)
 

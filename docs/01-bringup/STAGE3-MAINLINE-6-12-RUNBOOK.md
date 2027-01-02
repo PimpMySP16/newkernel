@@ -24,7 +24,7 @@ clean_room_policy: "INV-FW-03"
 
 ## Overview & Stage 3 (`WF-05`) Architecture
 
-**Stage 3 (`WF-05`)** boots pinned **Mainline Linux `6.12.120`** (`CONFIG_PREEMPT=y` + `CONFIG_IRQ_FORCED_THREADING=y` + `nohz_full=3 rcu_nocbs=3` + `CWX4352` LVDS `imx-drm` + `imx6q-toraiz-sp16.dtb` appended via `CONFIG_ARM_APPENDED_DTB=y` + embedded `initramfs`; `etnaviv`/`pd_pu` deferred to Stage 5A) purely in volatile DDR3 RAM (`load_addr=0x12000000`) on the Pioneer DJ TORAIZ SP-16 (`MCIMX6Q5EYM10AD`, `DWX3864`), without writing a single byte to internal GPMI-NAND (`/dev/mtd*`).
+**Stage 3 (`WF-05`)** boots pinned **Mainline Linux `6.12.120`** (`CONFIG_PREEMPT=y` + `CONFIG_IRQ_FORCED_THREADING=y` + `irqaffinity=0-2 threadirqs` + `CWX4352` LVDS `imx-drm` + `imx6q-toraiz-sp16.dtb` appended via `CONFIG_ARM_APPENDED_DTB=y` + embedded `initramfs`; `etnaviv`/`pd_pu` deferred to Stage 5A) purely in volatile DDR3 RAM (`load_addr=0x12000000`) on the Pioneer DJ TORAIZ SP-16 (`MCIMX6Q5EYM10AD`, `DWX3864`), without writing a single byte to internal GPMI-NAND (`/dev/mtd*`).
 
 ```mermaid
 flowchart TD

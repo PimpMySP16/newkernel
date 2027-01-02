@@ -1012,7 +1012,7 @@ class TestDjsLaunch(unittest.TestCase):
                 self.refused(unit, (1,))
 
 
-RT_ARGS = "nohz_full=3 rcu_nocbs=3 irqaffinity=0-2 threadirqs workqueue.unbound_cpus=0-2"
+RT_ARGS = "irqaffinity=0-2 threadirqs workqueue.unbound_cpus=0-2"
 IMAGE = {"sp16": "zImage-sp16-dtb", "djs1000": "zImage-djs1000-dtb"}
 
 

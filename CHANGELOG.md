@@ -79,6 +79,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - When a real-time thread starts or stops running, the scheduler no longer works out two averages that nothing reads. Each took a software division, since the Cortex-A9 cannot divide (patch `0227`).
 - Waking a program on another processor no longer reads the hardware timer first and throws the value away. The timer is behind the slow peripheral bus, and the program that wakes another waited for it each time (patch `0225`).
 - MIDI input now checks for the end of the buffer without a software division on each message (patch `0195`).
+- The launcher and the SP-16 device tree no longer pass `nohz_full=3 rcu_nocbs=3`. The kernel is built without both features on purpose, because they made system calls up to four times slower on a unit. It ignored the words and logged a warning. Interrupts and kernel work still stay off the audio core.
+- `README.md`, `USAGE.md` and `SECURITY.md` say that an app start mounts the internal storage read-write, as the stock firmware does. They still promised that it is never mounted.
 - MIDI output checks how many bytes are queued before copying them. A single clock byte uses the short path even when the USB driver asks for a whole packet (patch `0200`).
 - Sending USB MIDI visits only active cables and reads up to 16 queued bytes at once. A lone clock byte still goes out immediately. MIDI output also avoids a division on each byte (patches `0193`, `0194`).
 - USB MIDI output looks up the packet format once per group of queued bytes, keeping the same standard and Midiman formats (patch `0201`).
